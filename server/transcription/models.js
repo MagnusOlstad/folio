@@ -25,6 +25,16 @@ export const TRANSCRIPTION_MODELS = Object.freeze({
     downloadSizeBytes: 3_090_000_000,
     requiredFiles: Object.freeze(['config.json', 'model.safetensors', 'tokenizer.json', 'tokenizer_config.json', 'special_tokens_map.json', 'added_tokens.json', 'vocab.json', 'merges.txt', 'normalizer.json', 'generation_config.json']),
   }),
+  nordlyd: Object.freeze({
+    id: 'nordlyd',
+    name: 'Nordlyd ASR Preview',
+    purpose: 'transcription',
+    task: 'transcription',
+    repository: 'NbAiLab/nordlyd-asr-qwen06B-dec26preview',
+    revision: '7d7ee1c93a052b4e4edfb3e0b4f54601e9711d06',
+    downloadSizeBytes: 1_560_000_000,
+    requiredFiles: Object.freeze(['config.json', 'model.safetensors', 'tokenizer.json', 'tokenizer_config.json', 'special_tokens_map.json', 'added_tokens.json', 'vocab.json', 'merges.txt', 'generation_config.json', 'preprocessor_config.json', 'chat_template.jinja']),
+  }),
 })
 
 /** Sortformer speaker diarization is a separate, optional download (never a Whisper choice). */

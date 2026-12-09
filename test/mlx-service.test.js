@@ -100,6 +100,7 @@ test('models install explicitly into their pinned snapshots and use the JSONL wo
     { id: 'lightonocr', purpose: 'ocr', downloadSizeBytes: 2_020_000_000, selected: false },
     { id: 'whisper', purpose: 'transcription', downloadSizeBytes: 1_610_000_000, selected: true },
     { id: 'whisperlarge', purpose: 'transcription', downloadSizeBytes: 3_090_000_000, selected: false },
+    { id: 'nordlyd', purpose: 'transcription', downloadSizeBytes: 1_560_000_000, selected: false },
     { id: 'sortformer', purpose: 'diarization', downloadSizeBytes: 236_110_000, selected: false },
   ])
 
@@ -421,6 +422,25 @@ test('persists transcription selection separately and rejects models with anothe
   const reopened = createMlxService({ projectRoot: root, modelRoot: path.join(root, 'models'), mlxHelperPath: helperPath })
   t.after(() => reopened.close())
   assert.equal((await reopened.status()).selectedTranscriptionModel, 'whisperlarge')
+})
+
+test('installs and selects the pinned Nordlyd transcription model through the shared worker protocol', async (t) => {
+  const { logPath, service } = await fixture(t)
+  const nordlyd = service.modelDefinitions.nordlyd
+  assert.equal(nordlyd.repository, 'NbAiLab/nordlyd-asr-qwen06B-dec26preview')
+  assert.equal(nordlyd.revision, '7d7ee1c93a052b4e4edfb3e0b4f54601e9711d06')
+  assert.equal((await service.status()).selectedTranscriptionModel, 'whisper')
+
+  const selected = await service.selectTranscriptionModel('nordlyd')
+  assert.equal(selected.selectedTranscriptionModel, 'nordlyd')
+  await service.install('nordlyd')
+  const installed = (await service.status()).models.find((model) => model.id === 'nordlyd')
+  assert.equal(installed.installed, true)
+  assert.equal(installed.selected, true)
+  const result = await service.transcribe('/tmp/recording.wav')
+  assert.equal(result.text, 'Fixture transcription.')
+  assert.ok((await readLog(logPath)).some((entry) => entry.event === 'ready' && entry.task === 'transcription'
+    && entry.model === nordlyd.repository && entry.revision === nordlyd.revision))
 })
 
 test('transcription selection route updates shared MLX status and rejects generation models', async (t) => {
@@ -841,7 +861,7 @@ test('captions run in a caption-task worker that rolls up into the base model an
   assertProcessExited(generationPid)
 
   const status = await service.status()
-  assert.deepEqual(status.models.map((model) => model.id), ['gemma4', 'qwen35', 'llama32', 'embeddinggemma', 'lightonocr', 'whisper', 'whisperlarge', 'sortformer'])
+  assert.deepEqual(status.models.map((model) => model.id), ['gemma4', 'qwen35', 'llama32', 'embeddinggemma', 'lightonocr', 'whisper', 'whisperlarge', 'nordlyd', 'sortformer'])
   const gemma = status.models.find((model) => model.id === 'gemma4')
   assert.equal(gemma.loaded, true)
   assert.equal(gemma.busy, false)

@@ -8,6 +8,10 @@ function isWhisperConfig(config) {
 }
 
 function isUsableConfig(model, config) {
+  if (model.id === 'nordlyd') {
+    return config && typeof config === 'object' && config.model_type === 'qwen3_asr'
+      && Array.isArray(config.architectures) && config.architectures.includes('Qwen3ASRForConditionalGeneration')
+  }
   return model.purpose === 'diarization' ? Boolean(config) && typeof config === 'object' : isWhisperConfig(config)
 }
 

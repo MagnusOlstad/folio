@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import type { MlxStatus } from '../../src/domain/types.ts'
+import type { MlxStatus, MlxTranscriptionModelId } from '../../src/domain/types.ts'
 
 const modelStatus = (): MlxStatus => ({
   available: true, helperAvailable: true, keepAliveMs: 60_000,
@@ -186,8 +186,15 @@ test('toggles installed model blobs, follows automatic switches, and opens missi
   await expect(page.getByRole('region', { name: 'Local models' })).toBeVisible()
 })
 
-test('selects, persists, downloads, and removes a missing transcription variant independently', async ({ page }) => {
-  let status = modelStatus()
+for (const variant of [
+  { id: 'whisperlarge', name: 'Whisper Large v3', bytes: 3_100_000_000, radioName: /Whisper Large v3.*3\.1 GB/ },
+  { id: 'nordlyd', name: 'Nordlyd ASR Preview', bytes: 1_560_000_000, radioName: /Nordlyd ASR Preview/ },
+] satisfies { id: MlxTranscriptionModelId; name: string; bytes: number; radioName: RegExp }[]) {
+test(`selects, persists, downloads, and removes ${variant.name} independently`, async ({ page }) => {
+  const initialStatus = modelStatus()
+  let status: MlxStatus = variant.id === 'nordlyd'
+    ? { ...initialStatus, models: [...initialStatus.models, { id: 'nordlyd', name: variant.name, purpose: 'transcription', selected: false, installed: false, loaded: false, memory: null, downloadSizeBytes: variant.bytes, downloadSizeIsEstimate: true }] }
+    : initialStatus
   const selections: string[] = []
   let selectionRequestCount = 0
   await page.addInitScript(() => localStorage.setItem('folio:model-setup-prompt-seen', '1'))
@@ -195,19 +202,19 @@ test('selects, persists, downloads, and removes a missing transcription variant 
   await page.route('**/api/mlx/models/transcription-selection', async (route) => {
     selectionRequestCount += 1
     expect(route.request().method()).toBe('PUT')
-    const { id } = JSON.parse(route.request().postData() || '{}') as { id: 'whisper' | 'whisperlarge' }
-    expect(id).toBe('whisperlarge')
+    const { id } = JSON.parse(route.request().postData() || '{}') as { id: MlxTranscriptionModelId }
+    expect(id).toBe(variant.id)
     selections.push(id)
     status = { ...status, selectedTranscriptionModel: id, models: status.models.map((model) => ({ ...model, selected: model.id === id || model.id === status.selectedGenerationModel })) }
     await route.fulfill({ json: status })
   })
   await page.route('**/api/mlx/models/*/install', async (route) => {
-    const id = new URL(route.request().url()).pathname.split('/').at(-2) as 'whisper' | 'whisperlarge'
-    status = { ...status, installing: [id], downloads: [{ id, progress: { downloadedBytes: 0, totalBytes: 3_100_000_000, percent: 0, phase: 'downloading' } }] }
+    const id = new URL(route.request().url()).pathname.split('/').at(-2) as MlxTranscriptionModelId
+    status = { ...status, installing: [id], downloads: [{ id, progress: { downloadedBytes: 0, totalBytes: variant.bytes, percent: 0, phase: 'downloading' } }] }
     await route.fulfill({ json: status })
   })
   await page.route('**/api/mlx/models/*/remove', async (route) => {
-    const id = new URL(route.request().url()).pathname.split('/').at(-2) as 'whisper' | 'whisperlarge'
+    const id = new URL(route.request().url()).pathname.split('/').at(-2) as MlxTranscriptionModelId
     status = { ...status, models: status.models.map((model) => model.id === id ? { ...model, installed: false, loaded: false } : model) }
     await route.fulfill({ json: status })
   })
@@ -215,32 +222,33 @@ test('selects, persists, downloads, and removes a missing transcription variant 
   await page.goto('/')
   await page.getByRole('button', { name: 'Manage', exact: true }).click()
   const settings = page.getByRole('region', { name: 'Local models' })
-  const largeChoice = settings.getByRole('radio', { name: /Whisper Large v3.*3\.1 GB/ })
-  await expect(largeChoice).not.toBeChecked()
-  await largeChoice.click()
-  await expect(largeChoice).toBeChecked()
+  const modelChoice = settings.getByRole('radio', { name: variant.radioName })
+  await expect(modelChoice).not.toBeChecked()
+  await modelChoice.click()
+  await expect(modelChoice).toBeChecked()
   await expect(settings.getByRole('radio', { name: /^Gemma 4/ })).toBeChecked()
   await expect(settings.getByRole('status')).toContainText('selected transcription model is not installed')
-  expect(selections).toEqual(['whisperlarge'])
+  expect(selections).toEqual([variant.id])
   expect(selectionRequestCount).toBe(1)
   await page.reload()
   await page.getByRole('button', { name: 'Manage', exact: true }).click()
   const persistedSettings = page.getByRole('region', { name: 'Local models' })
-  await expect(persistedSettings.getByRole('radio', { name: /Whisper Large v3.*3\.1 GB/ })).toBeChecked()
-  const largeRow = persistedSettings.getByRole('radio', { name: /Whisper Large v3.*3\.1 GB/ }).locator('xpath=ancestor::article')
-  await largeRow.getByRole('button', { name: 'Download' }).click()
-  const largeProgress = largeRow.getByRole('progressbar', { name: 'Downloading Whisper Large v3' })
-  await expect(largeProgress).toBeVisible()
-  await expect(largeProgress).not.toHaveAttribute('value')
-  await expect(largeRow.getByText('Preparing download')).toBeVisible()
-  status = { ...status, downloads: [{ id: 'whisperlarge', progress: { downloadedBytes: 775_000_000, totalBytes: 3_100_000_000, percent: 25, phase: 'downloading' } }] }
-  await expect(largeProgress).toHaveAttribute('value', '25')
-  status = { ...status, downloads: [{ id: 'whisperlarge', progress: { downloadedBytes: 2_325_000_000, totalBytes: 3_100_000_000, percent: 75, phase: 'downloading' } }] }
-  await expect(largeProgress).toHaveAttribute('value', '75')
-  status = { ...status, installing: [], downloads: [], models: status.models.map((model) => model.id === 'whisperlarge' ? { ...model, installed: true } : model) }
-  await expect(largeRow.getByRole('button', { name: 'Remove' })).toBeEnabled()
-  await expect(largeProgress).toHaveCount(0)
-  await largeRow.getByRole('button', { name: 'Remove' }).click()
-  await expect(largeRow.getByRole('button', { name: 'Download' })).toBeEnabled()
-  await expect(persistedSettings.getByRole('radio', { name: /Whisper Large v3.*3\.1 GB/ })).toBeChecked()
+  await expect(persistedSettings.getByRole('radio', { name: variant.radioName })).toBeChecked()
+  const modelRow = persistedSettings.getByRole('radio', { name: variant.radioName }).locator('xpath=ancestor::article')
+  await modelRow.getByRole('button', { name: 'Download' }).click()
+  const modelProgress = modelRow.getByRole('progressbar', { name: `Downloading ${variant.name}` })
+  await expect(modelProgress).toBeVisible()
+  await expect(modelProgress).not.toHaveAttribute('value')
+  await expect(modelRow.getByText('Preparing download')).toBeVisible()
+  status = { ...status, downloads: [{ id: variant.id, progress: { downloadedBytes: variant.bytes * 0.25, totalBytes: variant.bytes, percent: 25, phase: 'downloading' } }] }
+  await expect(modelProgress).toHaveAttribute('value', '25')
+  status = { ...status, downloads: [{ id: variant.id, progress: { downloadedBytes: variant.bytes * 0.75, totalBytes: variant.bytes, percent: 75, phase: 'downloading' } }] }
+  await expect(modelProgress).toHaveAttribute('value', '75')
+  status = { ...status, installing: [], downloads: [], models: status.models.map((model) => model.id === variant.id ? { ...model, installed: true } : model) }
+  await expect(modelRow.getByRole('button', { name: 'Remove' })).toBeEnabled()
+  await expect(modelProgress).toHaveCount(0)
+  await modelRow.getByRole('button', { name: 'Remove' }).click()
+  await expect(modelRow.getByRole('button', { name: 'Download' })).toBeEnabled()
+  await expect(persistedSettings.getByRole('radio', { name: variant.radioName })).toBeChecked()
 })
+}

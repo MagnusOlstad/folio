@@ -216,6 +216,24 @@ private struct SortformerVariant {
     }
 }
 
+/// Pinned Norwegian Bokmål preview model. Its supplied tokenizer is model-specific and must be kept.
+private struct NordlydVariant {
+    let modelID: String
+    let revision: String
+    let modelFiles: [String]
+
+    static let preview = NordlydVariant(
+        modelID: "NbAiLab/nordlyd-asr-qwen06B-dec26preview",
+        revision: "7d7ee1c93a052b4e4edfb3e0b4f54601e9711d06",
+        modelFiles: ["config.json", "model.safetensors", "tokenizer.json", "tokenizer_config.json",
+                     "special_tokens_map.json", "added_tokens.json", "vocab.json", "merges.txt",
+                     "generation_config.json", "preprocessor_config.json", "chat_template.jinja"])
+
+    static func resolve(modelID: String, revision: String) -> NordlydVariant? {
+        preview.modelID == modelID && preview.revision == revision ? preview : nil
+    }
+}
+
 private func modelRepository(_ id: String) throws -> Repo.ID {
     guard let repository = Repo.ID(rawValue: id) else {
         throw NSError(domain: "FolioMLX", code: 20,
@@ -322,6 +340,32 @@ private func installSortformerSnapshot(_ variant: SortformerVariant) async throw
     return directory
 }
 
+private func validateNordlydSnapshot(_ directory: URL, variant: NordlydVariant) throws {
+    let missing = variant.modelFiles.filter { !isNonEmptyFile(directory.appendingPathComponent($0)) }
+    guard missing.isEmpty else {
+        throw NSError(domain: "FolioMLX", code: 41,
+                      userInfo: [NSLocalizedDescriptionKey:
+                        "The installed Nordlyd snapshot is incomplete; missing: \(missing.joined(separator: ", "))"])
+    }
+}
+
+private func installNordlydSnapshot(_ variant: NordlydVariant) async throws -> URL {
+    let cache = localHubCache()
+    let client = HubClient(cache: cache)
+    let repo = try modelRepository(variant.modelID)
+    let directory = try await client.downloadSnapshot(
+        of: repo, revision: variant.revision, matching: variant.modelFiles,
+        progressHandler: { progress in writeDownloadProgress(progress, scope: "model") })
+    writeDownloadStageCompletion(scope: "model", directory: directory, files: variant.modelFiles)
+    let expected = try cache.snapshotPath(repo: repo, kind: .model, commitHash: variant.revision)
+    guard directory.standardizedFileURL == expected.standardizedFileURL else {
+        throw NSError(domain: "FolioMLX", code: 43,
+                      userInfo: [NSLocalizedDescriptionKey: "HubClient returned an unexpected Nordlyd snapshot path"])
+    }
+    try validateNordlydSnapshot(directory, variant: variant)
+    return directory
+}
+
 private func memoryStatus() -> MemoryStatus {
     let memory = Memory.snapshot()
     var usage = rusage()
@@ -374,6 +418,7 @@ private struct FolioMLX {
         }
 
         var whisperVariant: WhisperVariant?
+        var nordlydVariant: NordlydVariant?
         var sortformerVariant: SortformerVariant?
         if task == .transcription {
             if !modelWasProvided && !revisionWasProvided {
@@ -382,14 +427,19 @@ private struct FolioMLX {
             } else if modelWasProvided && !revisionWasProvided,
                       let variant = WhisperVariant.supported.first(where: { $0.modelID == modelID }) {
                 revision = variant.revision
+            } else if modelWasProvided && !revisionWasProvided, modelID == NordlydVariant.preview.modelID {
+                revision = NordlydVariant.preview.revision
             } else if !modelWasProvided {
                 modelID = WhisperVariant.turbo.modelID
             }
-            guard let variant = WhisperVariant.resolve(modelID: modelID, revision: revision) else {
+            if let variant = WhisperVariant.resolve(modelID: modelID, revision: revision) {
+                whisperVariant = variant
+            } else if let variant = NordlydVariant.resolve(modelID: modelID, revision: revision) {
+                nordlydVariant = variant
+            } else {
                 throw NSError(domain: "FolioMLX", code: 6,
-                              userInfo: [NSLocalizedDescriptionKey: "transcription requires one supported pinned Whisper model and revision pair"])
+                              userInfo: [NSLocalizedDescriptionKey: "transcription requires one supported pinned model and revision pair"])
             }
-            whisperVariant = variant
             guard operation == "install" || operation == "transcribe" else {
                 throw NSError(domain: "FolioMLX", code: 7,
                               userInfo: [NSLocalizedDescriptionKey: "transcription requires --operation install or --operation transcribe"])
@@ -400,13 +450,17 @@ private struct FolioMLX {
             }
             if operation == "transcribe", let modelDirectory {
                 let cache = localHubCache()
-                let repository = try modelRepository(variant.modelID)
-                let expected = try cache.snapshotPath(repo: repository, kind: .model, commitHash: variant.revision)
+                let repository = try modelRepository(modelID)
+                let expected = try cache.snapshotPath(repo: repository, kind: .model, commitHash: revision)
                 guard modelDirectory.standardizedFileURL == expected.standardizedFileURL else {
                     throw NSError(domain: "FolioMLX", code: 25,
                                   userInfo: [NSLocalizedDescriptionKey: "transcription must load from the matching pinned HF_HUB_CACHE snapshot"])
                 }
-                try validateWhisperSnapshot(modelDirectory, variant: variant)
+                if let whisperVariant {
+                    try validateWhisperSnapshot(modelDirectory, variant: whisperVariant)
+                } else if let nordlydVariant {
+                    try validateNordlydSnapshot(modelDirectory, variant: nordlydVariant)
+                }
             }
         } else if task == .diarization {
             guard let variant = SortformerVariant.resolve(modelID: modelID, revision: revision) else {
@@ -438,8 +492,12 @@ private struct FolioMLX {
         }
 
         if task == .transcription, operation == "install" {
-            guard let whisperVariant else { fatalError("validated transcription variant was not provided") }
-            let modelDirectory = try await installWhisperSnapshot(whisperVariant)
+            let modelDirectory: URL
+            if let whisperVariant {
+                modelDirectory = try await installWhisperSnapshot(whisperVariant)
+            } else if let nordlydVariant {
+                modelDirectory = try await installNordlydSnapshot(nordlydVariant)
+            } else { fatalError("validated transcription variant was not provided") }
             writeLine(ReadyResponse(model: modelID, task: task.rawValue,
                                     modelDirectory: modelDirectory.path, memory: memoryStatus()))
             return
@@ -458,6 +516,7 @@ private struct FolioMLX {
         let generator: ModelContainer?
         let embedder: EmbedderModelContainer?
         let whisper: WhisperModel?
+        let nordlyd: Qwen3ASRModel?
         var sortformer: SortformerModel?
         if task == .generation || task == .ocr || task == .caption {
             let usesVision = task == .ocr || task == .caption
@@ -488,16 +547,23 @@ private struct FolioMLX {
             }
             embedder = nil
             whisper = nil
+            nordlyd = nil
         } else {
             if task == .transcription {
                 log("Loading transcription model \(modelID)…")
                 guard let modelDirectory else { fatalError("validated transcription snapshot was not provided") }
-                guard let whisperVariant else { fatalError("validated transcription variant was not provided") }
-                try validateWhisperSnapshot(modelDirectory, variant: whisperVariant)
-                let loadedWhisper = try await WhisperModel.fromDirectory(modelDirectory, cache: localHubCache())
-                // Folio needs real segment times, so enable timestamp tokens (see the pinned Whisper patch).
-                loadedWhisper.timestampsEnabled = true
-                whisper = loadedWhisper
+                if let whisperVariant {
+                    try validateWhisperSnapshot(modelDirectory, variant: whisperVariant)
+                    let loadedWhisper = try await WhisperModel.fromDirectory(modelDirectory, cache: localHubCache())
+                    // Folio needs real segment times, so enable timestamp tokens (see the pinned Whisper patch).
+                    loadedWhisper.timestampsEnabled = true
+                    whisper = loadedWhisper
+                    nordlyd = nil
+                } else if let nordlydVariant {
+                    try validateNordlydSnapshot(modelDirectory, variant: nordlydVariant)
+                    nordlyd = try await Qwen3ASRModel.fromModelDirectory(modelDirectory)
+                    whisper = nil
+                } else { fatalError("validated transcription variant was not provided") }
                 generator = nil
                 embedder = nil
             } else if task == .diarization {
@@ -509,6 +575,7 @@ private struct FolioMLX {
                 generator = nil
                 embedder = nil
                 whisper = nil
+                nordlyd = nil
             } else {
                 log("Loading embedding model \(modelID)…")
                 if let modelDirectory {
@@ -522,6 +589,7 @@ private struct FolioMLX {
                 }
                 generator = nil
                 whisper = nil
+                nordlyd = nil
             }
         }
         let coldLoadSeconds = seconds(from: processStarted, to: clock.now)
@@ -634,7 +702,7 @@ private struct FolioMLX {
                     writeLine(Response(id: requestID, model: modelID, text: nil, embeddings: vectors,
                                        state: nil, memory: memoryStatus(), metrics: nil))
                 case "transcribe":
-                    guard task == .transcription, let whisper else { throw modelTaskError("transcription") }
+                    guard task == .transcription, whisper != nil || nordlyd != nil else { throw modelTaskError("transcription") }
                     guard let audioPath = request.audioPath, !audioPath.isEmpty else {
                         throw NSError(domain: "FolioMLX", code: 14, userInfo: [NSLocalizedDescriptionKey: "audioPath must name a local audio file"])
                     }
@@ -642,7 +710,12 @@ private struct FolioMLX {
                     guard FileManager.default.fileExists(atPath: audioURL.path) else {
                         throw NSError(domain: "FolioMLX", code: 15, userInfo: [NSLocalizedDescriptionKey: "The selected audio file is no longer available."])
                     }
-                    let output = try transcribeAudio(whisper, from: audioURL, requestID: requestID)
+                    let output: (text: String, segments: [TranscriptSegment])
+                    if let whisper {
+                        output = try transcribeAudio(whisper, from: audioURL, requestID: requestID)
+                    } else if let nordlyd {
+                        output = try transcribeAudio(nordlyd, from: audioURL, requestID: requestID)
+                    } else { throw modelTaskError("transcription") }
                     synchronizeDefaultStream()
                     Memory.clearCache()
                     synchronizeDefaultStream()
@@ -705,6 +778,36 @@ private func transcribeAudio(_ whisper: WhisperModel, from url: URL, requestID: 
         }
         if !part.text.isEmpty { transcriptParts.append(part.text) }
         segments.append(contentsOf: part.segments)
+        synchronizeDefaultStream()
+        Memory.clearCache()
+        synchronizeDefaultStream()
+        let percent = reader.totalFrames > 0
+            ? min(99, Int(window.completedFrames * 100 / reader.totalFrames)) : 99
+        writeLine(TranscriptionProgressResponse(id: requestID, percent: percent))
+    }
+    return (transcriptParts.joined(separator: " "), segments)
+}
+
+/// Nordlyd returns text without acoustic timestamps, so each bounded audio window is one segment.
+private func transcribeAudio(_ model: Qwen3ASRModel, from url: URL, requestID: String?) throws
+    -> (text: String, segments: [TranscriptSegment]) {
+    let reader = try AudioWindowReader(url: url)
+    var transcriptParts: [String] = []
+    var segments: [TranscriptSegment] = []
+    while true {
+        let windowStart = Double(reader.completedFrames) / Double(reader.sampleRate)
+        guard let window = try reader.nextWindow() else { break }
+        let part = try autoreleasepool { () throws -> String in
+            let samples = try resampleAudio(window.samples, from: reader.sampleRate, to: 16_000)
+            let output = model.generate(audio: MLXArray(samples), maxTokens: 512, context: "", language: "Norwegian")
+            return output.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if !part.isEmpty {
+            transcriptParts.append(part)
+            segments.append(TranscriptSegment(start: windowStart,
+                                              end: Double(window.completedFrames) / Double(reader.sampleRate),
+                                              text: part))
+        }
         synchronizeDefaultStream()
         Memory.clearCache()
         synchronizeDefaultStream()

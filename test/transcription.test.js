@@ -13,6 +13,7 @@ import { safeAudioFilename, safeTranscriptionId, splitTranscript } from '../serv
 import { registerRoutes } from '../server/transcription/routes.js'
 import { buildTranscriptResult } from '../server/transcription/segments.js'
 import { runHelper } from '../server/transcription/helper.js'
+import { installedSnapshot } from '../server/transcription/snapshots.js'
 
 async function fixture(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'folio-transcription-'))
@@ -51,6 +52,18 @@ async function installSnapshot(runtime, model = TRANSCRIPTION_MODELS.whisper) {
   await Promise.all(Object.entries(files).map(([name, contents]) => fs.writeFile(path.join(directory, name), contents)))
   return directory
 }
+
+test('Nordlyd snapshots require the pinned model architecture', async (t) => {
+  const { runtime } = await fixture(t)
+  const model = TRANSCRIPTION_MODELS.nordlyd
+  const directory = path.join(runtime.modelRoot, 'hf-cache', `models--${model.repository.replaceAll('/', '--')}`, 'snapshots', model.revision)
+  await fs.mkdir(directory, { recursive: true })
+  await Promise.all(model.requiredFiles.map((name) => fs.writeFile(path.join(directory, name),
+    name === 'config.json' ? JSON.stringify({ model_type: 'qwen3_asr', architectures: ['Qwen3ASRForConditionalGeneration'] }) : 'fixture')))
+  assert.equal(await installedSnapshot(path.join(runtime.modelRoot, 'hf-cache'), model), directory)
+  await fs.writeFile(path.join(directory, 'config.json'), JSON.stringify({ model_type: 'whisper', architectures: ['WhisperForConditionalGeneration'] }))
+  assert.equal(await installedSnapshot(path.join(runtime.modelRoot, 'hf-cache'), model), null)
+})
 
 test('local audio import accepts only supported extensions and sanitizes path components', () => {
   assert.deepEqual(safeAudioFilename('C:\\Users\\me\\meeting.M4A'), { filename: 'meeting.M4A', extension: '.m4a' })

@@ -63,7 +63,7 @@ export type SpeakerModelStatus = {
 export type TranscriptionStatus = {
   model: string
   revision: string
-  modelId?: 'whisper' | 'whisperlarge'
+  modelId?: 'whisper' | 'whisperlarge' | 'nordlyd'
   modelName?: string
   available: boolean
   helperAvailable: boolean

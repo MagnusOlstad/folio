@@ -156,8 +156,8 @@ export type DesktopUpdateState = {
   percent: number | null;
   error: string | null;
 };
-export type MlxModelId = "gemma4" | "qwen35" | "llama32" | "embeddinggemma" | "whisper" | "whisperlarge" | "sortformer" | "lightonocr";
-export type MlxTranscriptionModelId = "whisper" | "whisperlarge";
+export type MlxModelId = "gemma4" | "qwen35" | "llama32" | "embeddinggemma" | "whisper" | "whisperlarge" | "nordlyd" | "sortformer" | "lightonocr";
+export type MlxTranscriptionModelId = "whisper" | "whisperlarge" | "nordlyd";
 export const MLX_CAPTION_MODEL_IDS = ["gemma4", "qwen35"] as const;
 export type MlxCaptionModelId = (typeof MLX_CAPTION_MODEL_IDS)[number];
 export function isMlxCaptionModelId(value: unknown): value is MlxCaptionModelId {

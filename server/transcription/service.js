@@ -249,7 +249,7 @@ export function createTranscriptionService(runtime) {
             timeoutMs: 6 * 60 * 60_000,
           })
         }
-        if (typeof response.text !== 'string' || !response.text.trim()) throw new Error('Whisper did not recognize speech in this recording. Check that it contains clear speech, then retry.')
+        if (typeof response.text !== 'string' || !response.text.trim()) throw new Error('No speech was recognized in this recording. Check that it contains clear speech, then retry.')
         const segments = normalizeSegments(response.segments)
         let speakerTurns = null
         let speakerWarning = null

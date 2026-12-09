@@ -26,7 +26,7 @@ export function TranscriptionDock({ model, actions }: TranscriptionDockProps) {
   const busy = model.phase === 'importing' || model.phase === 'downloading' || model.phase === 'transcribing' || model.phase === 'summarizing' || model.phase === 'cancelling-summary'
   const controlsBusy = busy || recorder.phase === 'requesting' || recorder.phase === 'recording' || recorder.phase === 'processing' || recorder.saving
   const status = model.status
-  const selectedModelName = status?.modelName ?? (status?.modelId === 'whisperlarge' ? 'Whisper Large v3' : 'Whisper Large v3 Turbo')
+  const selectedModelName = status?.modelName ?? (status?.modelId === 'nordlyd' ? 'Nordlyd ASR Preview' : status?.modelId === 'whisperlarge' ? 'Whisper Large v3' : 'Whisper Large v3 Turbo')
   const canTranscribe = status?.canTranscribe === true
   const speakers = status?.diarization
   const speakersReady = speakers?.canDiarize === true

@@ -149,6 +149,18 @@ describe("model settings", () => {
     expect(actions.remove).toHaveBeenCalledWith("whisper");
   });
 
+  it("offers Nordlyd as an optional Bokmål transcription model", () => {
+    const actions = renderSettings();
+    const nordlyd = screen.getByRole("radio", { name: /Nordlyd ASR Preview/ });
+    expect(nordlyd).not.toBeChecked();
+    expect(screen.getByText("Norwegian Bokmål · preview · about 1.6 GB")).toBeInTheDocument();
+    fireEvent.click(nordlyd);
+    expect(actions.selectTranscription).toHaveBeenCalledWith("nordlyd");
+    const row = screen.getByText("Nordlyd ASR Preview").closest("article")!;
+    fireEvent.click(within(row).getByRole("button", { name: "Download" }));
+    expect(actions.install).toHaveBeenCalledWith("nordlyd");
+  });
+
   it("reports Large v3 download progress and prevents duplicate downloads", () => {
     renderSettings({ status: { ...status, selectedTranscriptionModel: "whisperlarge", installing: ["whisperlarge"], downloads: [{ id: "whisperlarge", progress: { downloadedBytes: 1_550_000_000, totalBytes: 3_100_000_000, percent: 50, phase: "downloading" } }] } });
     expect(screen.getByRole("progressbar", { name: "Downloading Whisper Large v3" })).toHaveAttribute("value", "50");

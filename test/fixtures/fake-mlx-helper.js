@@ -34,15 +34,23 @@ async function ensureSnapshot() {
   const directory = path.join(cacheRoot, `models--${model.replaceAll('/', '--')}`, 'snapshots', revision)
   await fs.mkdir(directory, { recursive: true })
   await Promise.all([
-    fs.writeFile(path.join(directory, 'config.json'), JSON.stringify({ model_type: task === 'generation' ? 'gemma4' : task === 'transcription' ? 'whisper' : task === 'ocr' ? 'mistral3' : 'embeddinggemma', n_vocab: 51866 })),
+    fs.writeFile(path.join(directory, 'config.json'), JSON.stringify({
+      model_type: task === 'generation' ? 'gemma4' : task === 'transcription' ? (model?.includes('nordlyd') ? 'qwen3_asr' : 'whisper') : task === 'ocr' ? 'mistral3' : 'embeddinggemma',
+      ...(model?.includes('nordlyd') ? { architectures: ['Qwen3ASRForConditionalGeneration'] } : { n_vocab: 51866 }),
+    })),
     fs.writeFile(path.join(directory, 'tokenizer.json'), '{}'),
     fs.writeFile(path.join(directory, 'tokenizer_config.json'), '{}'),
     fs.writeFile(path.join(directory, 'model.safetensors'), 'fake model weights'),
   ])
   if (task === 'transcription') {
-    await fs.rename(path.join(directory, 'model.safetensors'), path.join(directory, 'weights.safetensors'))
-    await Promise.all(['special_tokens_map.json', 'added_tokens.json', 'vocab.json', 'merges.txt', 'normalizer.json']
-      .map((name) => fs.writeFile(path.join(directory, name), '{}')))
+    if (model?.includes('nordlyd')) {
+      await Promise.all(['special_tokens_map.json', 'added_tokens.json', 'vocab.json', 'merges.txt', 'generation_config.json', 'preprocessor_config.json', 'chat_template.jinja']
+        .map((name) => fs.writeFile(path.join(directory, name), '{}')))
+    } else {
+      await fs.rename(path.join(directory, 'model.safetensors'), path.join(directory, 'weights.safetensors'))
+      await Promise.all(['special_tokens_map.json', 'added_tokens.json', 'vocab.json', 'merges.txt', 'normalizer.json']
+        .map((name) => fs.writeFile(path.join(directory, name), '{}')))
+    }
   }
 }
 
