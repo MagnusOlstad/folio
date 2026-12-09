@@ -1046,6 +1046,23 @@ private func alignAudio(_ model: Qwen3ForcedAlignerModel, from url: URL,
 }
 
 /// Nordlyd returns text without acoustic timestamps, so each bounded audio window is one segment.
+private func cleanNordlydLanguageMarkers(_ text: String) throws -> String {
+    let markerPattern = #"<lang_[^<>]*>"#
+    let regex = try NSRegularExpression(pattern: markerPattern)
+    let range = NSRange(text.startIndex..., in: text)
+    for match in regex.matches(in: text, range: range) {
+        guard let matchRange = Range(match.range, in: text) else { continue }
+        let marker = String(text[matchRange])
+        guard marker == "<lang_no>" || marker == "<lang_en>" else {
+            throw NSError(domain: "FolioMLX", code: 31,
+                          userInfo: [NSLocalizedDescriptionKey: "Nordlyd returned an unsupported language marker: \(marker)"])
+        }
+    }
+    return text.replacingOccurrences(of: #"<lang_(?:no|en)>"#, with: " ", options: .regularExpression)
+        .split(whereSeparator: \.isWhitespace)
+        .joined(separator: " ")
+}
+
 private func transcribeAudio(_ model: Qwen3ASRModel, from url: URL, requestID: String?) throws
     -> (text: String, segments: [TranscriptSegment]) {
     let reader = try AudioWindowReader(url: url)
@@ -1056,8 +1073,8 @@ private func transcribeAudio(_ model: Qwen3ASRModel, from url: URL, requestID: S
         guard let window = try reader.nextWindow() else { break }
         let part = try autoreleasepool { () throws -> String in
             let samples = try resampleAudio(window.samples, from: reader.sampleRate, to: 16_000)
-            let output = model.generate(audio: MLXArray(samples), maxTokens: 512, context: "", language: "Norwegian")
-            return output.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let output = model.generate(audio: MLXArray(samples), maxTokens: 512, context: "<notranslate>", language: "Norwegian")
+            return try cleanNordlydLanguageMarkers(output.text)
         }
         if !part.isEmpty {
             transcriptParts.append(part)

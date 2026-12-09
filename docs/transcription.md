@@ -14,7 +14,7 @@ The recorder in the Recordings dock captures the microphone by default. In the d
 
 ## Transcript format
 
-Whisper runs with timestamp tokens enabled and reports one segment per timestamped span (`start`, `end`, `text`, in seconds from the start of the file). Nordlyd transcribes bounded 30 second windows in verbatim mode, then the forced aligner supplies word timestamps at 80 ms resolution. The ASR model unloads before the aligner loads. Word timestamps are offset to the original recording, including across silent windows. The helper offsets segments by their window start. The server turns the segments into Markdown under `## Transcript`:
+Whisper runs with timestamp tokens enabled and reports one segment per timestamped span (`start`, `end`, `text`, in seconds from the start of the file). Nordlyd transcribes bounded 30 second windows in verbatim mode with language control to preserve English words; mixed-language alignment remains experimental. The forced aligner supplies word timestamps at 80 ms resolution. The ASR model unloads before the aligner loads. Word timestamps are offset to the original recording, including across silent windows. The helper offsets segments by their window start. The server turns the segments into Markdown under `## Transcript`:
 
 ```markdown
 [01:23] First paragraph of speech, grouped from several segments.
