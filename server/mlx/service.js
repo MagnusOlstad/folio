@@ -83,7 +83,7 @@ export function createMlxService({ projectRoot, modelRoot, mlxHelperPath, warmKe
   }
 
   function registerExternalModel(id, adapter) {
-    if (!['transcription', 'diarization'].includes(MODEL_DEFINITIONS[id]?.purpose) || !adapter) throw new Error('Invalid external MLX model adapter.')
+    if (!['transcription', 'alignment', 'diarization'].includes(MODEL_DEFINITIONS[id]?.purpose) || !adapter) throw new Error('Invalid external MLX model adapter.')
     if (!externalModels.has(id)) externalModels.set(id, adapter)
     const adapters = externalModelAdapters.get(id) || new Set()
     adapters.add(adapter)
@@ -208,7 +208,7 @@ export function createMlxService({ projectRoot, modelRoot, mlxHelperPath, warmKe
       let abortStartup
       let abortTimer
       try {
-        const snapshot = ['transcription', 'diarization'].includes(definition.purpose)
+        const snapshot = ['transcription', 'alignment', 'diarization'].includes(definition.purpose)
           ? await externalModels.get(id)?.snapshot?.()
           : await findModelSnapshot(cacheRoot, definition)
         if (closed) throw new Error('The MLX service is shutting down.')
@@ -395,9 +395,9 @@ export function createMlxService({ projectRoot, modelRoot, mlxHelperPath, warmKe
         })),
     }
   }
-
   async function install(id) {
     const definition = modelDefinition(id)
+    for (const dependency of definition.installDependencies || []) await install(dependency)
     const external = externalModels.get(id)
     if (external) return withModelActivity(id, async () => {
       await stopModel(id)
@@ -475,7 +475,7 @@ export function createMlxService({ projectRoot, modelRoot, mlxHelperPath, warmKe
     return run('embeddinggemma', 'embed', { input }, 2 * 60_000)
   }
 
-  const { transcribe, diarize, extractText, captionImage } = createMlxTasks({
+  const { transcribe, diarize, align, extractText, captionImage } = createMlxTasks({
     run, isInstalled, modelDefinition, selectedTranscriptionModel, selectedCaptionModel,
   })
 
@@ -494,6 +494,6 @@ export function createMlxService({ projectRoot, modelRoot, mlxHelperPath, warmKe
   }
 
   return { status, install, load, unload, remove, selectGenerationModel, selectedGenerationModel,
-    selectTranscriptionModel, selectedTranscriptionModel, selectCaptionModel, selectedCaptionModel, captionImage, generate, embed, transcribe, diarize, extractText, close, isBusy: () => [...modelActivities.values()].some((count) => count > 0), withModelActivity, registerExternalModel, keepAliveMs: memory.generationIdleMs(),
+    selectTranscriptionModel, selectedTranscriptionModel, selectCaptionModel, selectedCaptionModel, captionImage, generate, embed, transcribe, diarize, align, extractText, close, isBusy: () => [...modelActivities.values()].some((count) => count > 0), withModelActivity, registerExternalModel, keepAliveMs: memory.generationIdleMs(),
     modelDefinitions: MODEL_DEFINITIONS, captionModelIds: CAPTION_MODEL_IDS }
 }

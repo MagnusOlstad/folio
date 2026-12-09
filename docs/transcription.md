@@ -1,6 +1,6 @@
 # Transcription
 
-Audio is transcribed on-device with Whisper or the optional Nordlyd ASR preview through the bundled MLX helper (`folio-mlx`). Nordlyd is pinned to a preview checkpoint and transcribes Norwegian Bokmål. Nothing leaves the machine.
+Audio is transcribed on-device with Whisper or the optional Nordlyd ASR preview through the bundled MLX helper (`folio-mlx`). Nordlyd offers pinned 0.6B and 1.7B checkpoints for Norwegian Bokmål. Both downloads include the shared Nordlyd Forced Aligner (about 3.7 GB), which is required for transcription. Nothing leaves the machine.
 
 ## Recording sources
 
@@ -14,7 +14,7 @@ The recorder in the Recordings dock captures the microphone by default. In the d
 
 ## Transcript format
 
-Whisper runs with timestamp tokens enabled and reports one segment per timestamped span (`start`, `end`, `text`, in seconds from the start of the file). Nordlyd does not return acoustic timestamps, so it reports one segment per 30 second audio window; its segment times mark the window bounds. The helper offsets segments by their window start. The server turns the segments into Markdown under `## Transcript`:
+Whisper runs with timestamp tokens enabled and reports one segment per timestamped span (`start`, `end`, `text`, in seconds from the start of the file). Nordlyd transcribes bounded 30 second windows in verbatim mode, then the forced aligner supplies word timestamps at 80 ms resolution. The ASR model unloads before the aligner loads. Word timestamps are offset to the original recording, including across silent windows. The helper offsets segments by their window start. The server turns the segments into Markdown under `## Transcript`:
 
 ```markdown
 [01:23] First paragraph of speech, grouped from several segments.
@@ -33,7 +33,7 @@ Speaker labels are always attempted: whenever the Sortformer speaker model is in
 - Speaker recognition uses NVIDIA's Sortformer through `MLXAudioVAD` (`mlx-community/diar_streaming_sortformer_4spk-v2.1-fp16`), a separate download that happens only on request. It is pinned to Hugging Face commit `e23e6404bd9859e93edbf94a740eb1c7fc58f12e` (`config.json` and `model.safetensors`, about 236 MB) and supports up to 4 speakers.
 - It runs after transcription has finished, in its own MLX model slot, so the selected ASR model is unloaded first and both models are not resident together.
 - Each transcript segment goes to the speaker with the greatest time overlap (a nearby turn, then the neighbouring segment, when nothing overlaps). Speakers are numbered by first appearance, and consecutive segments from one speaker merge into a turn:
-- With Nordlyd, the existing overlap assignment labels each whole 30 second segment, so a speaker change inside that chunk cannot be represented.
+- With Nordlyd, the existing overlap assignment labels individual aligned words. Adjacent words are then grouped into readable phrases without crossing speaker changes, preserving the recording player and speaker editing controls. Missing or failed alignment stops transcription rather than substituting chunk timestamps.
 
 ```markdown
 **{{speaker1}}** [01:23]

@@ -1,5 +1,5 @@
 import { OCR_MODELS } from './ocr-models.js'
-import { DIARIZATION_MODELS, TRANSCRIPTION_MODELS } from '../transcription/models.js'
+import { DIARIZATION_MODELS, NORDLYD_ALIGNER_MODEL, TRANSCRIPTION_MODELS } from '../transcription/models.js'
 
 export const MODEL_DEFINITIONS = Object.freeze({
   gemma4: {
@@ -24,5 +24,6 @@ export const MODEL_DEFINITIONS = Object.freeze({
   },
   ...OCR_MODELS,
   ...TRANSCRIPTION_MODELS,
+  [NORDLYD_ALIGNER_MODEL.id]: NORDLYD_ALIGNER_MODEL,
   ...DIARIZATION_MODELS,
 })

@@ -63,7 +63,7 @@ export type SpeakerModelStatus = {
 export type TranscriptionStatus = {
   model: string
   revision: string
-  modelId?: 'whisper' | 'whisperlarge' | 'nordlyd'
+  modelId?: 'whisper' | 'whisperlarge' | 'nordlyd' | 'nordlydlarge'
   modelName?: string
   available: boolean
   helperAvailable: boolean
@@ -74,6 +74,14 @@ export type TranscriptionStatus = {
   canInstall: boolean
   canTranscribe: boolean
   installing: boolean
+  wordAlignment?: {
+    modelName: string
+    modelState: 'ready' | 'missing' | 'downloading'
+    downloadedBytes: number
+    totalBytes: number
+    downloadPercent: number
+    canInstall: boolean
+  } | null
   diarization?: SpeakerModelStatus
 }
 

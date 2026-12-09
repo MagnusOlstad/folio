@@ -9,6 +9,7 @@ export const IDLE_UNLOAD_MS = Object.freeze({
   ocr: 60_000,
   embeddings: 10 * 60_000,
   transcription: 60_000,
+  alignment: 60_000,
   diarization: 60_000,
 })
 export const PRESSURE_POLL_MS = 15_000

@@ -8,9 +8,15 @@ function isWhisperConfig(config) {
 }
 
 function isUsableConfig(model, config) {
-  if (model.id === 'nordlyd') {
+  if (model.id === 'nordlyd' || model.id === 'nordlydlarge') {
     return config && typeof config === 'object' && config.model_type === 'qwen3_asr'
       && Array.isArray(config.architectures) && config.architectures.includes('Qwen3ASRForConditionalGeneration')
+      && config.thinker_config?.model_type === 'qwen3_asr_thinker'
+  }
+  if (model.id === 'nordlyd-aligner') {
+    return config && typeof config === 'object' && config.model_type === 'qwen3_asr'
+      && Array.isArray(config.architectures) && config.architectures.includes('Qwen3ASRForConditionalGeneration')
+      && config.thinker_config?.model_type === 'qwen3_forced_aligner'
   }
   return model.purpose === 'diarization' ? Boolean(config) && typeof config === 'object' : isWhisperConfig(config)
 }

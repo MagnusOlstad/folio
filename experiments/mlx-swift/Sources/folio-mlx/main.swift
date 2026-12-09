@@ -14,7 +14,7 @@ import MLXAudioSTT
 import MLXAudioVAD
 import FolioMLXProgress
 
-private enum TaskKind: String { case generation, embedding, transcription, diarization, ocr, caption }
+private enum TaskKind: String { case generation, embedding, transcription, alignment, diarization, ocr, caption }
 
 private let ocrDefaultMaxTokens = 4096
 // LightOnOCR was trained on ~1540px page renders, so small screenshots must be upscaled (and large
@@ -42,6 +42,13 @@ private struct Request: Decodable {
     let audioPath: String?
     let imagePath: String?
     let prompt: String?
+    let segments: [AudioTextWindow]?
+}
+
+private struct AudioTextWindow: Codable {
+    let start: Double
+    let end: Double
+    let text: String
 }
 
 private struct MemoryStatus: Encodable {
@@ -229,8 +236,39 @@ private struct NordlydVariant {
                      "special_tokens_map.json", "added_tokens.json", "vocab.json", "merges.txt",
                      "generation_config.json", "preprocessor_config.json", "chat_template.jinja"])
 
+    static let preview17B = NordlydVariant(
+        modelID: "NbAiLab/nordlyd-asr-qwen17B-dec26preview",
+        revision: "118c1229cbb46bb94ea4dc9e7eac3bbddf1f257f",
+        modelFiles: ["config.json", "model.safetensors", "tokenizer.json", "tokenizer_config.json",
+                     "special_tokens_map.json", "added_tokens.json", "vocab.json", "merges.txt",
+                     "generation_config.json", "preprocessor_config.json", "chat_template.jinja"])
+
+    static let supported = [preview, preview17B]
+
     static func resolve(modelID: String, revision: String) -> NordlydVariant? {
+        supported.first { $0.modelID == modelID && $0.revision == revision }
+    }
+
+    static func resolve(modelID: String) -> NordlydVariant? {
+        supported.first { $0.modelID == modelID }
+    }
+}
+
+private struct NordlydAlignerVariant {
+    let modelID: String
+    let revision: String
+    let modelFiles = ["config.json", "model.safetensors", "tokenizer.json", "tokenizer_config.json"]
+
+    static let preview = NordlydAlignerVariant(
+        modelID: "NbAiLab/nordlyd-forcedaligner-qwen06B-dec26preview",
+        revision: "8f6ec76cec5e223cedb0d170919ea3e31cbb6c9f")
+
+    static func resolve(modelID: String, revision: String) -> NordlydAlignerVariant? {
         preview.modelID == modelID && preview.revision == revision ? preview : nil
+    }
+
+    static func resolve(modelID: String) -> NordlydAlignerVariant? {
+        preview.modelID == modelID ? preview : nil
     }
 }
 
@@ -342,11 +380,20 @@ private func installSortformerSnapshot(_ variant: SortformerVariant) async throw
 
 private func validateNordlydSnapshot(_ directory: URL, variant: NordlydVariant) throws {
     let missing = variant.modelFiles.filter { !isNonEmptyFile(directory.appendingPathComponent($0)) }
-    guard missing.isEmpty else {
+    guard missing.isEmpty, try qwenModelType(directory) == "qwen3_asr_thinker" else {
         throw NSError(domain: "FolioMLX", code: 41,
                       userInfo: [NSLocalizedDescriptionKey:
-                        "The installed Nordlyd snapshot is incomplete; missing: \(missing.joined(separator: ", "))"])
+                        "The installed Nordlyd ASR snapshot is incomplete or has the wrong model configuration; missing: \(missing.joined(separator: ", "))"])
     }
+}
+
+private func qwenModelType(_ directory: URL) throws -> String? {
+    let data = try Data(contentsOf: directory.appendingPathComponent("config.json"))
+    guard let config = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+          config["model_type"] as? String == "qwen3_asr",
+          (config["architectures"] as? [String])?.contains("Qwen3ASRForConditionalGeneration") == true,
+          let thinker = config["thinker_config"] as? [String: Any] else { return nil }
+    return thinker["model_type"] as? String
 }
 
 private func installNordlydSnapshot(_ variant: NordlydVariant) async throws -> URL {
@@ -363,6 +410,32 @@ private func installNordlydSnapshot(_ variant: NordlydVariant) async throws -> U
                       userInfo: [NSLocalizedDescriptionKey: "HubClient returned an unexpected Nordlyd snapshot path"])
     }
     try validateNordlydSnapshot(directory, variant: variant)
+    return directory
+}
+
+private func validateNordlydAlignerSnapshot(_ directory: URL, variant: NordlydAlignerVariant) throws {
+    let missing = variant.modelFiles.filter { !isNonEmptyFile(directory.appendingPathComponent($0)) }
+    guard missing.isEmpty, try qwenModelType(directory) == "qwen3_forced_aligner" else {
+        throw NSError(domain: "FolioMLX", code: 45,
+                      userInfo: [NSLocalizedDescriptionKey:
+                        "The installed Nordlyd forced aligner is incomplete or has the wrong model configuration; missing: \(missing.joined(separator: ", "))"])
+    }
+}
+
+private func installNordlydAlignerSnapshot(_ variant: NordlydAlignerVariant) async throws -> URL {
+    let cache = localHubCache()
+    let client = HubClient(cache: cache)
+    let repo = try modelRepository(variant.modelID)
+    let directory = try await client.downloadSnapshot(
+        of: repo, revision: variant.revision, matching: variant.modelFiles,
+        progressHandler: { progress in writeDownloadProgress(progress, scope: "model") })
+    writeDownloadStageCompletion(scope: "model", directory: directory, files: variant.modelFiles)
+    let expected = try cache.snapshotPath(repo: repo, kind: .model, commitHash: variant.revision)
+    guard directory.standardizedFileURL == expected.standardizedFileURL else {
+        throw NSError(domain: "FolioMLX", code: 47,
+                      userInfo: [NSLocalizedDescriptionKey: "HubClient returned an unexpected Nordlyd forced aligner snapshot path"])
+    }
+    try validateNordlydAlignerSnapshot(directory, variant: variant)
     return directory
 }
 
@@ -400,7 +473,7 @@ private struct FolioMLX {
             let value = arguments.removeFirst()
             switch option {
             case "--task":
-                guard let parsed = TaskKind(rawValue: value) else { throw NSError(domain: "FolioMLX", code: 2, userInfo: [NSLocalizedDescriptionKey: "task must be generation, embedding, transcription, diarization, ocr, or caption"]) }
+                guard let parsed = TaskKind(rawValue: value) else { throw NSError(domain: "FolioMLX", code: 2, userInfo: [NSLocalizedDescriptionKey: "task must be generation, embedding, transcription, alignment, diarization, ocr, or caption"]) }
                 task = parsed
             case "--model": modelID = value; modelWasProvided = true
             case "--revision": revision = value; revisionWasProvided = true
@@ -419,6 +492,7 @@ private struct FolioMLX {
 
         var whisperVariant: WhisperVariant?
         var nordlydVariant: NordlydVariant?
+        var nordlydAlignerVariant: NordlydAlignerVariant?
         var sortformerVariant: SortformerVariant?
         if task == .transcription {
             if !modelWasProvided && !revisionWasProvided {
@@ -427,8 +501,9 @@ private struct FolioMLX {
             } else if modelWasProvided && !revisionWasProvided,
                       let variant = WhisperVariant.supported.first(where: { $0.modelID == modelID }) {
                 revision = variant.revision
-            } else if modelWasProvided && !revisionWasProvided, modelID == NordlydVariant.preview.modelID {
-                revision = NordlydVariant.preview.revision
+            } else if modelWasProvided && !revisionWasProvided,
+                      let variant = NordlydVariant.resolve(modelID: modelID) {
+                revision = variant.revision
             } else if !modelWasProvided {
                 modelID = WhisperVariant.turbo.modelID
             }
@@ -462,6 +537,40 @@ private struct FolioMLX {
                     try validateNordlydSnapshot(modelDirectory, variant: nordlydVariant)
                 }
             }
+        } else if task == .alignment {
+            if !modelWasProvided && !revisionWasProvided {
+                modelID = NordlydAlignerVariant.preview.modelID
+                revision = NordlydAlignerVariant.preview.revision
+            } else if modelWasProvided && !revisionWasProvided {
+                guard let variant = NordlydAlignerVariant.resolve(modelID: modelID) else {
+                    throw NSError(domain: "FolioMLX", code: 6,
+                                  userInfo: [NSLocalizedDescriptionKey: "alignment requires the supported pinned Nordlyd forced aligner model and revision"])
+                }
+                revision = variant.revision
+            }
+            guard let variant = NordlydAlignerVariant.resolve(modelID: modelID, revision: revision) else {
+                throw NSError(domain: "FolioMLX", code: 6,
+                              userInfo: [NSLocalizedDescriptionKey: "alignment requires the supported pinned Nordlyd forced aligner model and revision"])
+            }
+            nordlydAlignerVariant = variant
+            guard operation == "install" || operation == "align" else {
+                throw NSError(domain: "FolioMLX", code: 7,
+                              userInfo: [NSLocalizedDescriptionKey: "alignment requires --operation install or --operation align"])
+            }
+            if operation == "align" {
+                guard let modelDirectory else {
+                    throw NSError(domain: "FolioMLX", code: 8,
+                                  userInfo: [NSLocalizedDescriptionKey: "alignment requires a fully installed local --model-directory"])
+                }
+                let cache = localHubCache()
+                let repository = try modelRepository(variant.modelID)
+                let expected = try cache.snapshotPath(repo: repository, kind: .model, commitHash: variant.revision)
+                guard modelDirectory.standardizedFileURL == expected.standardizedFileURL else {
+                    throw NSError(domain: "FolioMLX", code: 25,
+                                  userInfo: [NSLocalizedDescriptionKey: "alignment must load from the matching pinned HF_HUB_CACHE snapshot"])
+                }
+                try validateNordlydAlignerSnapshot(modelDirectory, variant: variant)
+            }
         } else if task == .diarization {
             guard let variant = SortformerVariant.resolve(modelID: modelID, revision: revision) else {
                 throw NSError(domain: "FolioMLX", code: 6,
@@ -488,7 +597,7 @@ private struct FolioMLX {
             }
         } else if operation != nil {
             throw NSError(domain: "FolioMLX", code: 9,
-                          userInfo: [NSLocalizedDescriptionKey: "--operation is only supported with --task transcription or --task diarization"])
+                          userInfo: [NSLocalizedDescriptionKey: "--operation is only supported with --task transcription, alignment, or diarization"])
         }
 
         if task == .transcription, operation == "install" {
@@ -511,12 +620,21 @@ private struct FolioMLX {
             return
         }
 
+        if task == .alignment, operation == "install" {
+            guard let nordlydAlignerVariant else { fatalError("validated alignment variant was not provided") }
+            let modelDirectory = try await installNordlydAlignerSnapshot(nordlydAlignerVariant)
+            writeLine(ReadyResponse(model: modelID, task: task.rawValue,
+                                    modelDirectory: modelDirectory.path, memory: memoryStatus()))
+            return
+        }
+
         let clock = ContinuousClock()
         let processStarted = clock.now
         let generator: ModelContainer?
         let embedder: EmbedderModelContainer?
         let whisper: WhisperModel?
         let nordlyd: Qwen3ASRModel?
+        let aligner: Qwen3ForcedAlignerModel?
         var sortformer: SortformerModel?
         if task == .generation || task == .ocr || task == .caption {
             let usesVision = task == .ocr || task == .caption
@@ -548,6 +666,7 @@ private struct FolioMLX {
             embedder = nil
             whisper = nil
             nordlyd = nil
+            aligner = nil
         } else {
             if task == .transcription {
                 log("Loading transcription model \(modelID)…")
@@ -559,10 +678,14 @@ private struct FolioMLX {
                     loadedWhisper.timestampsEnabled = true
                     whisper = loadedWhisper
                     nordlyd = nil
+                    aligner = nil
                 } else if let nordlydVariant {
                     try validateNordlydSnapshot(modelDirectory, variant: nordlydVariant)
-                    nordlyd = try await Qwen3ASRModel.fromModelDirectory(modelDirectory)
+                    let loadedNordlyd = try await Qwen3ASRModel.fromModelDirectory(modelDirectory)
+                    loadedNordlyd.verbatimPromptEnabled = true
+                    nordlyd = loadedNordlyd
                     whisper = nil
+                    aligner = nil
                 } else { fatalError("validated transcription variant was not provided") }
                 generator = nil
                 embedder = nil
@@ -572,6 +695,17 @@ private struct FolioMLX {
                 guard let sortformerVariant else { fatalError("validated diarization variant was not provided") }
                 try validateSortformerSnapshot(modelDirectory, variant: sortformerVariant)
                 sortformer = try SortformerModel.fromModelDirectory(modelDirectory)
+                generator = nil
+                embedder = nil
+                whisper = nil
+                nordlyd = nil
+                aligner = nil
+            } else if task == .alignment {
+                log("Loading alignment model \(modelID)…")
+                guard let modelDirectory else { fatalError("validated alignment snapshot was not provided") }
+                guard let nordlydAlignerVariant else { fatalError("validated alignment variant was not provided") }
+                try validateNordlydAlignerSnapshot(modelDirectory, variant: nordlydAlignerVariant)
+                aligner = try await Qwen3ForcedAlignerModel.fromModelDirectory(modelDirectory)
                 generator = nil
                 embedder = nil
                 whisper = nil
@@ -590,6 +724,7 @@ private struct FolioMLX {
                 generator = nil
                 whisper = nil
                 nordlyd = nil
+                aligner = nil
             }
         }
         let coldLoadSeconds = seconds(from: processStarted, to: clock.now)
@@ -607,7 +742,7 @@ private struct FolioMLX {
             do {
                 let request = try JSONDecoder().decode(Request.self, from: Data(line.utf8))
                 requestID = request.id
-                switch request.operation ?? (task == .generation ? "generate" : (task == .embedding ? "embed" : (task == .ocr ? "ocr" : (task == .caption ? "caption" : (task == .diarization ? "diarize" : "transcribe"))))) {
+            switch request.operation ?? (task == .generation ? "generate" : (task == .embedding ? "embed" : (task == .ocr ? "ocr" : (task == .caption ? "caption" : (task == .diarization ? "diarize" : (task == .alignment ? "align" : "transcribe")))))) {
                 case "status":
                     writeLine(Response(id: requestID, model: modelID, text: nil, embeddings: nil,
                                        state: "loaded", memory: memoryStatus(), metrics: nil))
@@ -722,6 +857,26 @@ private struct FolioMLX {
                     writeLine(Response(id: requestID, model: modelID, text: output.text,
                                        embeddings: nil, state: nil, memory: memoryStatus(), metrics: nil,
                                        segments: output.segments))
+                case "align":
+                    guard task == .alignment, let aligner else { throw modelTaskError("alignment") }
+                    guard let audioPath = request.audioPath, !audioPath.isEmpty else {
+                        throw NSError(domain: "FolioMLX", code: 14, userInfo: [NSLocalizedDescriptionKey: "audioPath must name a local audio file"])
+                    }
+                    let audioURL = URL(fileURLWithPath: audioPath)
+                    guard FileManager.default.fileExists(atPath: audioURL.path) else {
+                        throw NSError(domain: "FolioMLX", code: 15, userInfo: [NSLocalizedDescriptionKey: "The selected audio file is no longer available."])
+                    }
+                    guard let windows = request.segments else {
+                        throw NSError(domain: "FolioMLX", code: 18, userInfo: [NSLocalizedDescriptionKey: "segments must contain the ASR windows to align"])
+                    }
+                    Memory.peakMemory = 0
+                    let aligned = try alignAudio(aligner, from: audioURL, windows: windows, requestID: requestID)
+                    synchronizeDefaultStream()
+                    Memory.clearCache()
+                    synchronizeDefaultStream()
+                    writeLine(Response(id: requestID, model: modelID, text: nil,
+                                       embeddings: nil, state: nil, memory: memoryStatus(), metrics: nil,
+                                       segments: aligned))
                 case "diarize":
                     guard task == .diarization, let sortformer else { throw modelTaskError("diarization") }
                     guard let audioPath = request.audioPath, !audioPath.isEmpty else {
@@ -786,6 +941,108 @@ private func transcribeAudio(_ whisper: WhisperModel, from url: URL, requestID: 
         writeLine(TranscriptionProgressResponse(id: requestID, percent: percent))
     }
     return (transcriptParts.joined(separator: " "), segments)
+}
+
+private func alignAudio(_ model: Qwen3ForcedAlignerModel, from url: URL,
+                        windows: [AudioTextWindow], requestID: String?) throws -> [TranscriptSegment] {
+    let reader = try AudioWindowReader(url: url)
+    let duration = Double(reader.totalFrames) / Double(reader.sampleRate)
+    let maximumWindows = max(1, Int(ceil(duration / Double(AudioWindowReader.defaultWindowSeconds))))
+    guard !windows.isEmpty, windows.count <= maximumWindows else {
+        throw NSError(domain: "FolioMLX", code: 18,
+                      userInfo: [NSLocalizedDescriptionKey: "segments contains more windows than the audio can contain"])
+    }
+
+    var previousStart = -1.0
+    for window in windows {
+        guard window.start.isFinite, window.end.isFinite,
+              window.start >= 0, window.end > window.start,
+              window.end <= duration,
+              window.end - window.start <= Double(AudioWindowReader.defaultWindowSeconds),
+              !window.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              window.start > previousStart else {
+            throw NSError(domain: "FolioMLX", code: 18,
+                          userInfo: [NSLocalizedDescriptionKey: "segments contains invalid, empty, overlapping, or unsorted ASR windows"])
+        }
+        previousStart = window.start
+    }
+
+    var aligned: [TranscriptSegment] = []
+    var requestIndex = 0
+    func reportProgress(_ completedFrames: Int64) {
+        let percent = reader.totalFrames > 0
+            ? min(99, Int(completedFrames * 100 / reader.totalFrames)) : 99
+        writeLine(TranscriptionProgressResponse(id: requestID, percent: percent))
+    }
+    while true {
+        let windowStart = Double(reader.completedFrames) / Double(reader.sampleRate)
+        guard let audioWindow = try reader.nextWindow() else { break }
+        let windowEnd = Double(audioWindow.completedFrames) / Double(reader.sampleRate)
+
+        guard requestIndex < windows.count else {
+            reportProgress(audioWindow.completedFrames)
+            continue
+        }
+        let textWindow = windows[requestIndex]
+        if textWindow.start < windowStart {
+            throw NSError(domain: "FolioMLX", code: 18,
+                          userInfo: [NSLocalizedDescriptionKey: "an ASR window does not match a bounded audio window"])
+        }
+        guard textWindow.start == windowStart else {
+            reportProgress(audioWindow.completedFrames)
+            continue
+        }
+        guard textWindow.end == windowEnd else {
+            throw NSError(domain: "FolioMLX", code: 18,
+                          userInfo: [NSLocalizedDescriptionKey: "an ASR window does not match its bounded audio window end"])
+        }
+
+        let items = try autoreleasepool { () throws -> [ForcedAlignItem] in
+            let samples = try resampleAudio(audioWindow.samples, from: reader.sampleRate, to: 16_000)
+            let result = model.generate(audio: MLXArray(samples), text: textWindow.text, language: "Norwegian")
+            return result.items
+        }
+        let expectedWords = ForceAlignProcessor().tokenizeSpaceLang(textWindow.text)
+        guard !expectedWords.isEmpty, items.count == expectedWords.count else {
+            throw NSError(domain: "FolioMLX", code: 19,
+                          userInfo: [NSLocalizedDescriptionKey: "the forced aligner did not return a timestamp for every transcript word"])
+        }
+        var windowHasPositiveDuration = false
+        var previousWordEnd = 0.0
+        for (index, item) in items.enumerated() {
+            guard item.text == expectedWords[index],
+                  item.startTime.isFinite, item.endTime.isFinite,
+                  item.startTime >= 0, item.endTime >= item.startTime,
+                  item.startTime + 0.000001 >= previousWordEnd,
+                  item.endTime <= windowEnd - windowStart + 0.08 else {
+                throw NSError(domain: "FolioMLX", code: 19,
+                              userInfo: [NSLocalizedDescriptionKey: "the forced aligner returned an invalid or mismatched word timestamp"])
+            }
+            let start = min(windowEnd, windowStart + item.startTime)
+            let end = min(windowEnd, windowStart + item.endTime)
+            windowHasPositiveDuration = windowHasPositiveDuration || end > start
+            previousWordEnd = item.endTime
+            aligned.append(TranscriptSegment(start: start,
+                                             end: end,
+                                             text: item.text))
+        }
+        guard windowHasPositiveDuration else {
+            throw NSError(domain: "FolioMLX", code: 19,
+                          userInfo: [NSLocalizedDescriptionKey: "the forced aligner did not locate any transcript words in an ASR window"])
+        }
+        requestIndex += 1
+
+        synchronizeDefaultStream()
+        Memory.clearCache()
+        synchronizeDefaultStream()
+        reportProgress(audioWindow.completedFrames)
+    }
+
+    guard requestIndex == windows.count else {
+        throw NSError(domain: "FolioMLX", code: 18,
+                      userInfo: [NSLocalizedDescriptionKey: "an ASR window does not match any bounded audio window"])
+    }
+    return aligned
 }
 
 /// Nordlyd returns text without acoustic timestamps, so each bounded audio window is one segment.

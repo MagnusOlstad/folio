@@ -3,6 +3,21 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 
 export const DEFAULT_TRANSCRIPTION_MODEL_ID = 'whisper'
+export const NORDLYD_ALIGNER_MODEL_ID = 'nordlyd-aligner'
+export const NORDLYD_ALIGNER_MODEL = Object.freeze({
+  id: NORDLYD_ALIGNER_MODEL_ID,
+  name: 'Nordlyd Forced Aligner',
+  purpose: 'alignment',
+  repository: 'NbAiLab/nordlyd-forcedaligner-qwen06B-dec26preview',
+  revision: '8f6ec76cec5e223cedb0d170919ea3e31cbb6c9f',
+  task: 'alignment',
+  downloadSizeBytes: 3_670_000_000,
+  requiredFiles: Object.freeze(['config.json', 'model.safetensors', 'tokenizer.json', 'tokenizer_config.json']),
+})
+
+const nordlydTokenizerFiles = Object.freeze(['tokenizer.json', 'tokenizer_config.json', 'special_tokens_map.json', 'added_tokens.json', 'vocab.json', 'merges.txt', 'generation_config.json', 'preprocessor_config.json', 'chat_template.jinja'])
+const nordlydRequiredFiles = Object.freeze(['config.json', 'model.safetensors', ...nordlydTokenizerFiles])
+const nordlydDependencies = Object.freeze([NORDLYD_ALIGNER_MODEL_ID])
 
 export const TRANSCRIPTION_MODELS = Object.freeze({
   whisper: Object.freeze({
@@ -33,7 +48,19 @@ export const TRANSCRIPTION_MODELS = Object.freeze({
     repository: 'NbAiLab/nordlyd-asr-qwen06B-dec26preview',
     revision: '7d7ee1c93a052b4e4edfb3e0b4f54601e9711d06',
     downloadSizeBytes: 1_560_000_000,
-    requiredFiles: Object.freeze(['config.json', 'model.safetensors', 'tokenizer.json', 'tokenizer_config.json', 'special_tokens_map.json', 'added_tokens.json', 'vocab.json', 'merges.txt', 'generation_config.json', 'preprocessor_config.json', 'chat_template.jinja']),
+    installDependencies: nordlydDependencies,
+    requiredFiles: nordlydRequiredFiles,
+  }),
+  nordlydlarge: Object.freeze({
+    id: 'nordlydlarge',
+    name: 'Nordlyd ASR Preview 1.7B',
+    purpose: 'transcription',
+    task: 'transcription',
+    repository: 'NbAiLab/nordlyd-asr-qwen17B-dec26preview',
+    revision: '118c1229cbb46bb94ea4dc9e7eac3bbddf1f257f',
+    downloadSizeBytes: 4_080_000_000,
+    installDependencies: nordlydDependencies,
+    requiredFiles: nordlydRequiredFiles,
   }),
 })
 

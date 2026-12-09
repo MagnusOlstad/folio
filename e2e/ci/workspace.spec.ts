@@ -156,7 +156,7 @@ test('shows only selected local models in the workspace and keeps the full catal
   await expect(settingsModels.getByRole('radio', { name: /Llama 3\.2 3B/ })).toBeVisible()
   await expect(settingsModels.getByText(/LightOnOCR 3 1B/)).toBeVisible()
   await expect(settingsModels.getByText(/Sortformer Speaker Labels/)).toBeVisible()
-  await expect(settingsModels.locator('.model-settings-row')).toHaveCount(11)
+  await expect(settingsModels.locator('.model-settings-row')).toHaveCount(13)
 })
 
 test('first-open model setup opens the real model settings controls', async ({ page }) => {

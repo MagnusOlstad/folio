@@ -101,6 +101,8 @@ test('models install explicitly into their pinned snapshots and use the JSONL wo
     { id: 'whisper', purpose: 'transcription', downloadSizeBytes: 1_610_000_000, selected: true },
     { id: 'whisperlarge', purpose: 'transcription', downloadSizeBytes: 3_090_000_000, selected: false },
     { id: 'nordlyd', purpose: 'transcription', downloadSizeBytes: 1_560_000_000, selected: false },
+    { id: 'nordlydlarge', purpose: 'transcription', downloadSizeBytes: 4_080_000_000, selected: false },
+    { id: 'nordlyd-aligner', purpose: 'alignment', downloadSizeBytes: 3_670_000_000, selected: false },
     { id: 'sortformer', purpose: 'diarization', downloadSizeBytes: 236_110_000, selected: false },
   ])
 
@@ -437,6 +439,18 @@ test('installs and selects the pinned Nordlyd transcription model through the sh
   const installed = (await service.status()).models.find((model) => model.id === 'nordlyd')
   assert.equal(installed.installed, true)
   assert.equal(installed.selected, true)
+  assert.equal((await service.status()).models.find((model) => model.id === 'nordlyd-aligner').installed, true)
+  await assert.rejects(service.selectTranscriptionModel('nordlyd-aligner'), /Choose a transcription model/)
+  await service.remove('nordlyd-aligner')
+  assert.equal((await service.status()).models.find((model) => model.id === 'nordlyd-aligner').installed, false)
+  await service.install('nordlydlarge')
+  assert.equal((await service.status()).models.find((model) => model.id === 'nordlyd-aligner').installed, true)
+  assert.equal((await service.status()).models.find((model) => model.id === 'nordlydlarge').installed, true)
+  const aligned = await service.align('/tmp/recording.wav', [{ start: 0, end: 1.5, text: 'Fixture transcription.' }])
+  assert.deepEqual(aligned.segments, [
+    { start: 0, end: 0.2, text: 'Fixture' },
+    { start: 0.2, end: 0.4, text: 'transcription' },
+  ])
   const result = await service.transcribe('/tmp/recording.wav')
   assert.equal(result.text, 'Fixture transcription.')
   assert.ok((await readLog(logPath)).some((entry) => entry.event === 'ready' && entry.task === 'transcription'
@@ -861,7 +875,7 @@ test('captions run in a caption-task worker that rolls up into the base model an
   assertProcessExited(generationPid)
 
   const status = await service.status()
-  assert.deepEqual(status.models.map((model) => model.id), ['gemma4', 'qwen35', 'llama32', 'embeddinggemma', 'lightonocr', 'whisper', 'whisperlarge', 'nordlyd', 'sortformer'])
+  assert.deepEqual(status.models.map((model) => model.id), ['gemma4', 'qwen35', 'llama32', 'embeddinggemma', 'lightonocr', 'whisper', 'whisperlarge', 'nordlyd', 'nordlydlarge', 'nordlyd-aligner', 'sortformer'])
   const gemma = status.models.find((model) => model.id === 'gemma4')
   assert.equal(gemma.loaded, true)
   assert.equal(gemma.busy, false)

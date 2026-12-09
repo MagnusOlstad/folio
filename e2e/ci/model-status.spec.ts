@@ -188,12 +188,13 @@ test('toggles installed model blobs, follows automatic switches, and opens missi
 
 for (const variant of [
   { id: 'whisperlarge', name: 'Whisper Large v3', bytes: 3_100_000_000, radioName: /Whisper Large v3.*3\.1 GB/ },
-  { id: 'nordlyd', name: 'Nordlyd ASR Preview', bytes: 1_560_000_000, radioName: /Nordlyd ASR Preview/ },
+  { id: 'nordlyd', name: 'Nordlyd ASR Preview', bytes: 1_560_000_000, radioName: /^Nordlyd ASR Preview\s*Norwegian Bokmål/ },
+  { id: 'nordlydlarge', name: 'Nordlyd ASR Preview 1.7B', bytes: 4_080_000_000, radioName: /Nordlyd ASR Preview 1\.7B/ },
 ] satisfies { id: MlxTranscriptionModelId; name: string; bytes: number; radioName: RegExp }[]) {
 test(`selects, persists, downloads, and removes ${variant.name} independently`, async ({ page }) => {
   const initialStatus = modelStatus()
-  let status: MlxStatus = variant.id === 'nordlyd'
-    ? { ...initialStatus, models: [...initialStatus.models, { id: 'nordlyd', name: variant.name, purpose: 'transcription', selected: false, installed: false, loaded: false, memory: null, downloadSizeBytes: variant.bytes, downloadSizeIsEstimate: true }] }
+  let status: MlxStatus = variant.id.startsWith('nordlyd')
+    ? { ...initialStatus, models: [...initialStatus.models, { id: variant.id, name: variant.name, purpose: 'transcription', selected: false, installed: false, loaded: false, memory: null, downloadSizeBytes: variant.bytes, downloadSizeIsEstimate: true }] }
     : initialStatus
   const selections: string[] = []
   let selectionRequestCount = 0
@@ -227,7 +228,7 @@ test(`selects, persists, downloads, and removes ${variant.name} independently`, 
   await modelChoice.click()
   await expect(modelChoice).toBeChecked()
   await expect(settings.getByRole('radio', { name: /^Gemma 4/ })).toBeChecked()
-  await expect(settings.getByRole('status')).toContainText('selected transcription model is not installed')
+  await expect(settings.getByRole('status').filter({ hasText: 'selected transcription model is not installed' })).toBeVisible()
   expect(selections).toEqual([variant.id])
   expect(selectionRequestCount).toBe(1)
   await page.reload()

@@ -6,6 +6,7 @@ export function createMlxWorker({ id, definition, executable, cacheRoot, modelDi
   const args = ['--task', definition.task, '--model', definition.repository, '--revision', definition.revision]
   if (definition.task === 'transcription') args.push('--operation', 'transcribe')
   if (definition.task === 'diarization') args.push('--operation', 'diarize')
+  if (definition.task === 'alignment') args.push('--operation', 'align')
   if (modelDirectory) args.push('--model-directory', modelDirectory)
   const child = spawn(executable, args, {
     stdio: ['pipe', 'pipe', 'pipe'],

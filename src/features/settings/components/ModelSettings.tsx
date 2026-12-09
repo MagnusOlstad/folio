@@ -20,6 +20,8 @@ export function ModelSettings({ controls }: { controls: ModelSettingsControls })
   const canManage = Boolean(controls.status?.available && controls.status.helperAvailable);
   const selectedTranscriptionModel = controls.status?.selectedTranscriptionModel ?? "whisper";
   const selectedTranscriptionInstalled = Boolean(models.find((model) => model.id === selectedTranscriptionModel)?.installed);
+  const selectedTranscriptionNeedsAlignment = selectedTranscriptionModel === "nordlyd" || selectedTranscriptionModel === "nordlydlarge";
+  const alignmentModelInstalled = Boolean(models.find((model) => model.id === "nordlyd-aligner")?.installed);
   const selectedCaptionModel = controls.status?.selectedCaptionModel ?? null;
   const renderCaptionOption = (id: MlxCaptionModelId) => {
     const definition = modelCatalog.find((item) => item.id === id)!;
@@ -93,6 +95,7 @@ export function ModelSettings({ controls }: { controls: ModelSettingsControls })
         <p>Choose a local speech recognition model. If your choice is missing, install it below before transcribing.</p>
         {modelCatalog.filter((definition) => definition.transcription).map(renderModel)}
         {controls.status && canManage && !selectedTranscriptionInstalled ? <p role="status">The selected transcription model is not installed. Transcription will wait until it is downloaded.</p> : null}
+        {controls.status && canManage && selectedTranscriptionNeedsAlignment && !alignmentModelInstalled ? <p role="status">Nordlyd Forced Aligner is required for word timestamps. Download it below to enable transcription.</p> : null}
       </fieldset>
       <fieldset className="model-settings-group" aria-label="Image descriptions">
         <legend>Image descriptions</legend>
@@ -106,7 +109,10 @@ export function ModelSettings({ controls }: { controls: ModelSettingsControls })
         </article>
         {controls.status && canManage && selectedCaptionModel && !models.find((model) => model.id === selectedCaptionModel)?.installed ? <p role="status">The selected image description model is not downloaded. Download it above to describe images.</p> : null}
       </fieldset>
-      {modelCatalog.filter((definition) => !definition.generation && !definition.transcription).map(renderModel)}
+      {modelCatalog.filter((definition) => !definition.generation && !definition.transcription
+        && (!definition.requiredFor || definition.requiredFor.includes(selectedTranscriptionModel)
+          || Boolean(models.find((model) => model.id === definition.id)?.installed || models.find((model) => model.id === definition.id)?.loading || models.find((model) => model.id === definition.id)?.busy)
+          || Boolean(controls.status?.installing.includes(definition.id) || controls.status?.downloads.some((download) => download.id === definition.id)))).map(renderModel)}
       {controls.error ? <p className="settings-model-error" role="alert">{controls.error}</p> : null}
     </section>
   );

@@ -5,26 +5,25 @@ import { randomUUID } from 'node:crypto'
 import { createSerialQueue } from '../core/queue.js'
 import { markdownFromResult, splitTranscript } from './model.js'
 import { createDiarizationSupport } from './diarization.js'
-import { buildTranscriptResult, normalizeSegments } from './segments.js'
+import { buildTranscriptResult, groupAlignedTranscriptResult, normalizeSegments } from './segments.js'
 import { folderBytes, installedSnapshot } from './snapshots.js'
-import { DEFAULT_TRANSCRIPTION_MODEL_ID, DIARIZATION_MODELS, DIARIZATION_MODEL_ID, TRANSCRIPTION_MODELS } from './models.js'
+import { DEFAULT_TRANSCRIPTION_MODEL_ID, DIARIZATION_MODELS, DIARIZATION_MODEL_ID, NORDLYD_ALIGNER_MODEL, NORDLYD_ALIGNER_MODEL_ID, TRANSCRIPTION_MODELS } from './models.js'
 import { createSessionLocks } from './locks.js'
 import { runHelper } from './helper.js'
 import { recordDownloadProgress, summarizeDownloadProgress } from '../mlx/download-progress.js'
 import { createRecordingEdits } from './recording-edits.js'
+import { helperPath } from '../mlx/helper-path.js'
+import { registerAudioModelAdapters } from './model-adapters.js'
+import { alignTranscriptWindows, needsWordAlignment, requireWordAligner, wordAlignmentStatus } from './alignment.js'
 
 export const TRANSCRIPTION_MODEL = Object.freeze({
   id: TRANSCRIPTION_MODELS.whisper.repository,
   revision: TRANSCRIPTION_MODELS.whisper.revision,
   downloadSizeBytes: TRANSCRIPTION_MODELS.whisper.downloadSizeBytes,
 })
+const AUDIO_MODELS = Object.freeze({ ...TRANSCRIPTION_MODELS, [NORDLYD_ALIGNER_MODEL_ID]: NORDLYD_ALIGNER_MODEL })
 const transcriptionQueues = new WeakMap()
 
-function helperPath(projectRoot, configuredPath = null) {
-  if (configuredPath || process.env.FOLIO_MLX_HELPER) return configuredPath || process.env.FOLIO_MLX_HELPER
-  if (process.resourcesPath) return path.join(process.resourcesPath, 'mlx', 'MacOS', 'folio-mlx')
-  return path.join(projectRoot, 'experiments', 'mlx-swift', '.cache', 'staged', 'Folio.app', 'Contents', 'MacOS', 'folio-mlx')
-}
 
 export function createTranscriptionService(runtime) {
   const serial = runtime.mlxService
@@ -56,7 +55,7 @@ export function createTranscriptionService(runtime) {
   const diarization = createDiarizationSupport({ runtime, cacheRoot, executable, available, isTranscribing: () => active.size > 0, model: runtime.diarizationModel })
 
   async function localStatus(modelId) {
-    const model = TRANSCRIPTION_MODELS[modelId]
+    const model = AUDIO_MODELS[modelId]
     let helperAvailable = false
     try { await fs.access(executable); helperAvailable = available } catch { /* native build has not run */ }
     const snapshot = await installedSnapshot(cacheRoot, model)
@@ -89,8 +88,11 @@ export function createTranscriptionService(runtime) {
       ? await runtime.mlxService.selectedTranscriptionModel()
       : DEFAULT_TRANSCRIPTION_MODEL_ID
     const local = { ...(await localStatus(modelId)), diarization: await diarization.status() }
-    if (!runtime.mlxService?.status) return local
-    const shared = await runtime.mlxService.status()
+    const shared = runtime.mlxService?.status ? await runtime.mlxService.status() : null
+    const wordAlignment = await wordAlignmentStatus(modelId, { shared, localStatus })
+    const alignmentReady = !wordAlignment || wordAlignment.modelState === 'ready'
+    if (!shared) return { ...local, wordAlignment, canTranscribe: local.canTranscribe && alignmentReady,
+      installing: local.installing || wordAlignment?.modelState === 'downloading' }
     const whisper = shared.models?.find((model) => model.id === modelId)
     const progress = shared.downloads?.find((download) => download.id === modelId)?.progress
     const installed = whisper?.installed ?? (local.modelState === 'ready')
@@ -105,14 +107,15 @@ export function createTranscriptionService(runtime) {
       totalBytes,
       downloadPercent: progress?.percent ?? local.downloadPercent,
       canInstall: local.available && shared.helperAvailable,
-      canTranscribe: local.available && shared.helperAvailable && installed,
-      installing: isInstalling,
+      canTranscribe: local.available && shared.helperAvailable && installed && alignmentReady,
+      installing: isInstalling || wordAlignment?.modelState === 'downloading',
+      wordAlignment,
     }
   }
 
   function taskArgs(modelId, operation, modelDirectory = null) {
-    const model = TRANSCRIPTION_MODELS[modelId]
-    const args = ['--task', 'transcription', '--model', model.repository,
+    const model = AUDIO_MODELS[modelId]
+    const args = ['--task', model.task, '--model', model.repository,
       '--revision', model.revision, '--operation', operation]
     if (modelDirectory) args.push('--model-directory', modelDirectory)
     return args
@@ -129,8 +132,8 @@ export function createTranscriptionService(runtime) {
   }
 
   async function installRaw(modelId) {
-    const model = TRANSCRIPTION_MODELS[modelId]
-    if (!available) throw Object.assign(new Error('Local Whisper transcription requires FolioNotes on an Apple Silicon Mac running macOS 14 or later.'), { status: 503 })
+    const model = AUDIO_MODELS[modelId]
+    if (!available) throw Object.assign(new Error('Local MLX transcription requires FolioNotes on an Apple Silicon Mac running macOS 14 or later.'), { status: 503 })
     if (installPromises.has(modelId)) return installPromises.get(modelId)
     installProgress.delete(modelId)
     installing.set(modelId, true)
@@ -148,7 +151,7 @@ export function createTranscriptionService(runtime) {
           },
         })
         const snapshot = await installedSnapshot(cacheRoot, model)
-        if (!snapshot) throw new Error('The Whisper model download finished, but its configuration, weights, or tokenizer files are incomplete. Retry the model download.')
+        if (!snapshot) throw new Error(`The ${model.name} download finished, but its configuration, weights, or tokenizer files are incomplete. Retry the model download.`)
         return status()
       } finally {
         installing.delete(modelId)
@@ -165,7 +168,10 @@ export function createTranscriptionService(runtime) {
     const modelId = runtime.mlxService?.selectedTranscriptionModel
       ? await runtime.mlxService.selectedTranscriptionModel()
       : DEFAULT_TRANSCRIPTION_MODEL_ID
-    if (!runtime.mlxService?.install) return installRaw(modelId)
+    if (!runtime.mlxService?.install) {
+      for (const dependency of AUDIO_MODELS[modelId].installDependencies || []) await installRaw(dependency)
+      return installRaw(modelId)
+    }
     await runtime.mlxService.install(modelId)
     return status()
   }
@@ -192,6 +198,7 @@ export function createTranscriptionService(runtime) {
       const selectedModel = TRANSCRIPTION_MODELS[selectedModelId]
       const snapshot = await installedSnapshot(cacheRoot, selectedModel)
       if (!snapshot) throw Object.assign(new Error(`Download ${selectedModel.repository} in the Transcription tab before starting.`), { status: 409 })
+      if (needsWordAlignment(selectedModelId)) await requireWordAligner(cacheRoot)
       if (!(await runtime.transcriptionStorage.hasRecording(session))) {
         throw Object.assign(new Error('The audio file is missing. Re-import it to continue.'), { status: 409 })
       }
@@ -200,15 +207,16 @@ export function createTranscriptionService(runtime) {
       const controller = new AbortController()
       let finishActive
       const finished = new Promise((resolve) => { finishActive = resolve })
-      active.set(id, { controller, finished, finish: finishActive, progress: 'Loading local Whisper model…', progressPercent: 0 })
-      // Whisper owns the first 85% of the bar when speakers are identified afterwards.
+      active.set(id, { controller, finished, finish: finishActive, progress: 'Loading local speech model…', progressPercent: 0 })
+      // Reserve progress for required alignment and optional speaker identification.
       const reportProgress = (percent, base, share) => {
         const current = active.get(id)
         if (current?.controller === controller && Number.isInteger(percent) && percent >= 0 && percent <= 99) {
           current.progressPercent = Math.max(current.progressPercent, base + Math.floor(percent * share))
         }
       }
-      const onProgress = (percent) => reportProgress(percent, 0, identifySpeakers ? 0.85 : 1)
+      const nordlydSelected = needsWordAlignment(selectedModelId)
+      const onProgress = (percent) => reportProgress(percent, 0, nordlydSelected ? 0.5 : identifySpeakers ? 0.85 : 1)
       await runtime.transcriptionStorage.writeManifest({ ...session, state: 'transcribing', error: null })
       try {
         const request = { id: randomUUID(), operation: 'transcribe', audioPath: runtime.transcriptionStorage.recordingPath(session) }
@@ -229,7 +237,7 @@ export function createTranscriptionService(runtime) {
             ? await runtime.mlxService.withModelActivity(selectedModelId, runTranscription)
             : await runTranscription()
         } else if (runtime.mlxService?.transcribe) {
-          active.get(id).progress = 'Loading local Whisper model…'
+          active.get(id).progress = 'Loading local speech model…'
           response = await runtime.mlxService.transcribe(runtime.transcriptionStorage.recordingPath(session), {
             signal: controller.signal,
             modelId: selectedModelId,
@@ -250,7 +258,13 @@ export function createTranscriptionService(runtime) {
           })
         }
         if (typeof response.text !== 'string' || !response.text.trim()) throw new Error('No speech was recognized in this recording. Check that it contains clear speech, then retry.')
-        const segments = normalizeSegments(response.segments)
+        let segments = normalizeSegments(response.segments)
+        if (needsWordAlignment(selectedModelId)) {
+          active.get(id).progress = 'Aligning transcript words locally…'
+          segments = await alignTranscriptWindows({ runtime, cacheRoot, executable,
+            audioPath: runtime.transcriptionStorage.recordingPath(session), segments, signal: controller.signal,
+            onProgress: (percent) => reportProgress(percent, 50, identifySpeakers ? 0.35 : 0.49) })
+        }
         let speakerTurns = null
         let speakerWarning = null
         if (identifySpeakers && !segments.length) {
@@ -268,7 +282,10 @@ export function createTranscriptionService(runtime) {
             speakerWarning = `Speaker labels could not be added: ${speakerError instanceof Error ? speakerError.message : 'unknown error'}`
           }
         }
-        const built = buildTranscriptResult(response.text, segments, speakerTurns)
+        const wordBuilt = buildTranscriptResult(response.text, segments, speakerTurns)
+        const built = needsWordAlignment(selectedModelId)
+          ? groupAlignedTranscriptResult(wordBuilt)
+          : wordBuilt
         const result = { summary: '', ...built, ...(speakerWarning ? { speakerWarning } : {}),
           markdown: markdownFromResult({ summary: '', transcript: built.transcript }, built.transcript), generatedAt: new Date().toISOString() }
         await runtime.transcriptionStorage.writeResult(id, result)
@@ -433,35 +450,8 @@ export function createTranscriptionService(runtime) {
     await Promise.allSettled([...installPromises.values(), ...jobs.map((job) => job.finished), ...summaries.map((job) => job.finished)].filter(Boolean))
   }
 
-  for (const model of Object.values(TRANSCRIPTION_MODELS)) {
-    runtime.mlxService?.registerExternalModel?.(model.id, {
-      snapshot: () => installedSnapshot(cacheRoot, model),
-      status: async () => {
-        const current = await localStatus(model.id)
-        return {
-          installed: current.modelState === 'ready',
-          loading: current.installing,
-          progress: current.installing ? {
-            downloadedBytes: current.downloadedBytes,
-            totalBytes: current.totalBytes,
-            percent: current.downloadPercent,
-            phase: current.modelState === 'ready' ? 'loading' : 'downloading',
-          } : null,
-        }
-      },
-      install: async () => {
-        await installRaw(model.id)
-        return runtime.mlxService.status()
-      },
-      remove: async () => {
-        if (installPromises.has(model.id) || active.size) throw Object.assign(new Error('Wait for Whisper activity to finish before removing it.'), { statusCode: 409 })
-        const repositoryRoot = path.join(cacheRoot, `models--${model.repository.replaceAll('/', '--')}`)
-        await fs.rm(repositoryRoot, { recursive: true, force: true })
-        return runtime.mlxService.status()
-      },
-      close,
-    })
-  }
+  registerAudioModelAdapters(runtime, { models: AUDIO_MODELS, cacheRoot, localStatus, installRaw,
+    isBusy: (modelId) => installPromises.has(modelId) || active.size > 0, close })
 
   diarization.register()
 
