@@ -1,0 +1,23 @@
+--- a/Sources/MLXAudioSTT/Models/Qwen3ASR/Qwen3ASR.swift
++++ b/Sources/MLXAudioSTT/Models/Qwen3ASR/Qwen3ASR.swift
+@@ -940,6 +940,9 @@
+ 
+     public var tokenizer: Tokenizers.Tokenizer?
+ 
++    /// Appends the trained control to the user audio message; upstream behavior stays the default.
++    public var verbatimPromptEnabled = false
++
+     /// Sample rate expected by the model (16kHz).
+     public let sampleRate: Int = 16000
+ 
+@@ -1182,7 +1185,9 @@
+         return "<|im_start|>system\n\(systemContext)<|im_end|>\n"
+             + "<|im_start|>user\n<|audio_start|>"
+             + String(repeating: "<|audio_pad|>", count: numAudioTokens)
+-            + "<|audio_end|><|im_end|>\n"
++            + "<|audio_end|>"
++            + (verbatimPromptEnabled ? "<verbatim>" : "")
++            + "<|im_end|>\n"
+             + "<|im_start|>assistant\n"
+             + assistantPrefix
+     }

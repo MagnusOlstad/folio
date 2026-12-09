@@ -1,7 +1,7 @@
 import { OCR_MODEL_ID, OCR_TIMEOUT_MS } from './ocr-models.js'
 import { CAPTION_TIMEOUT_MS, captionWorkerKey, cleanCaptionText } from './caption-models.js'
 import { MODEL_DEFINITIONS } from './model-definitions.js'
-import { DIARIZATION_MODEL_ID } from '../transcription/models.js'
+import { DIARIZATION_MODEL_ID, NORDLYD_ALIGNER_MODEL_ID } from '../transcription/models.js'
 
 const LONG_RUNNING_MS = 6 * 60 * 60_000
 
@@ -26,6 +26,15 @@ export function createMlxTasks({ run, isInstalled, modelDefinition, selectedTran
     return run(DIARIZATION_MODEL_ID, 'diarize', { audioPath }, LONG_RUNNING_MS, signal, { unloadAfter: true, onEvent: progressReporter(onProgress) })
   }
 
+  async function align(audioPath, segments, { signal, onProgress = null } = {}) {
+    if (!Array.isArray(segments) || !segments.length || segments.some((segment) => typeof segment?.text !== 'string' || !segment.text.trim()
+      || !Number.isFinite(segment.start) || !Number.isFinite(segment.end) || segment.start < 0 || segment.end <= segment.start)) {
+      throw new Error('Word alignment requires valid transcript window bounds and text.')
+    }
+    return run(NORDLYD_ALIGNER_MODEL_ID, 'align', { audioPath, segments }, LONG_RUNNING_MS, signal,
+      { unloadAfter: true, onEvent: progressReporter(onProgress) })
+  }
+
   async function extractText(imagePath, { signal } = {}) {
     const definition = modelDefinition(OCR_MODEL_ID)
     if (!await isInstalled(definition)) throw Object.assign(new Error('Install LightOnOCR in Settings → Models to extract text.'), { statusCode: 409 })
@@ -48,5 +57,5 @@ export function createMlxTasks({ run, isInstalled, modelDefinition, selectedTran
     return { text: cleanCaptionText(text), modelId: id, model: definition.repository, revision: definition.revision }
   }
 
-  return { transcribe, diarize, extractText, captionImage }
+  return { transcribe, diarize, align, extractText, captionImage }
 }

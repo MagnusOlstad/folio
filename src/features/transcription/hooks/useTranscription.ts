@@ -134,7 +134,7 @@ export function useTranscription({ drafts, setMessage, sourceBundleId }: Options
     setError('')
   }
   const hasTranscribingSession = pending.some((session) => session.state === 'transcribing')
-  const transcriptionModelName = status?.modelName ?? (status?.modelId === 'whisperlarge' ? 'Whisper Large v3' : 'Whisper Large v3 Turbo')
+  const transcriptionModelName = status?.modelName ?? (status?.modelId === 'nordlydlarge' ? 'Nordlyd ASR Preview 1.7B' : status?.modelId === 'nordlyd' ? 'Nordlyd ASR Preview' : status?.modelId === 'whisperlarge' ? 'Whisper Large v3' : 'Whisper Large v3 Turbo')
 
   useLayoutEffect(() => {
     if (activeBundle.current !== sourceBundleId) {

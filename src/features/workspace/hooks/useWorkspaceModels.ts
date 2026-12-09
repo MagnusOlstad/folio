@@ -72,8 +72,8 @@ export function useWorkspaceModels(setMessage: (message: string) => void, enable
     if (actionRef.current) return;
     if (action === "select-caption" && id !== null && !isMlxCaptionModelId(id)) return;
     if (id === null && action !== "select-caption") return;
-    if (action === "select" && (id === "embeddinggemma" || id === "whisper" || id === "whisperlarge")) return;
-    if (action === "select-transcription" && id !== "whisper" && id !== "whisperlarge") return;
+    if (action === "select" && (id === "embeddinggemma" || id === "whisper" || id === "whisperlarge" || id === "nordlyd" || id === "nordlydlarge" || id === "nordlyd-aligner")) return;
+    if (action === "select-transcription" && id !== "whisper" && id !== "whisperlarge" && id !== "nordlyd" && id !== "nordlydlarge") return;
     actionRef.current = true;
     epochRef.current += 1;
     setMlxActionModel(id);

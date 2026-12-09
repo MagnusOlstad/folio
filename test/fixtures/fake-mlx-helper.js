@@ -34,15 +34,23 @@ async function ensureSnapshot() {
   const directory = path.join(cacheRoot, `models--${model.replaceAll('/', '--')}`, 'snapshots', revision)
   await fs.mkdir(directory, { recursive: true })
   await Promise.all([
-    fs.writeFile(path.join(directory, 'config.json'), JSON.stringify({ model_type: task === 'generation' ? 'gemma4' : task === 'transcription' ? 'whisper' : task === 'ocr' ? 'mistral3' : 'embeddinggemma', n_vocab: 51866 })),
+    fs.writeFile(path.join(directory, 'config.json'), JSON.stringify({
+      model_type: task === 'generation' ? 'gemma4' : task === 'transcription' ? (model?.includes('nordlyd') ? 'qwen3_asr' : 'whisper') : task === 'alignment' ? 'qwen3_asr' : task === 'ocr' ? 'mistral3' : 'embeddinggemma',
+      ...(model?.includes('nordlyd') ? { architectures: ['Qwen3ASRForConditionalGeneration'], thinker_config: { model_type: task === 'alignment' ? 'qwen3_forced_aligner' : 'qwen3_asr_thinker' } } : { n_vocab: 51866 }),
+    })),
     fs.writeFile(path.join(directory, 'tokenizer.json'), '{}'),
     fs.writeFile(path.join(directory, 'tokenizer_config.json'), '{}'),
     fs.writeFile(path.join(directory, 'model.safetensors'), 'fake model weights'),
   ])
   if (task === 'transcription') {
-    await fs.rename(path.join(directory, 'model.safetensors'), path.join(directory, 'weights.safetensors'))
-    await Promise.all(['special_tokens_map.json', 'added_tokens.json', 'vocab.json', 'merges.txt', 'normalizer.json']
-      .map((name) => fs.writeFile(path.join(directory, name), '{}')))
+    if (model?.includes('nordlyd')) {
+      await Promise.all(['special_tokens_map.json', 'added_tokens.json', 'vocab.json', 'merges.txt', 'generation_config.json', 'preprocessor_config.json', 'chat_template.jinja']
+        .map((name) => fs.writeFile(path.join(directory, name), '{}')))
+    } else {
+      await fs.rename(path.join(directory, 'model.safetensors'), path.join(directory, 'weights.safetensors'))
+      await Promise.all(['special_tokens_map.json', 'added_tokens.json', 'vocab.json', 'merges.txt', 'normalizer.json']
+        .map((name) => fs.writeFile(path.join(directory, name), '{}')))
+    }
   }
 }
 
@@ -154,6 +162,14 @@ for await (const line of lines) {
         process.stdout.write(`${JSON.stringify({ event: 'transcription-progress', id: request.id, percent })}\n`)
       }
       response = { id: request.id, text: 'Fixture transcription.', segments: [{ start: 0, end: 1.5, text: 'Fixture transcription.' }], memory }
+    }
+    else if (request.operation === 'align' && task !== 'alignment') response = { id: request.id, error: 'This helper was started for another task, not alignment.', memory }
+    else if (request.operation === 'align') {
+      const text = request.segments.map((segment) => segment.text).join(' ')
+      const words = text.trim().split(/\s+/u).filter(Boolean)
+      const aligned = words.map((word, index) => ({ start: index * 0.2, end: (index + 1) * 0.2, text: word.replace(/[^\p{L}\p{N}']/gu, '') }))
+      process.stdout.write(`${JSON.stringify({ event: 'transcription-progress', id: request.id, percent: 99 })}\n`)
+      response = { id: request.id, segments: aligned, memory }
     }
     else if (request.operation === 'diarize' && task !== 'diarization') response = { id: request.id, error: 'This helper was started for another task, not diarization.', memory }
     else if (request.operation === 'diarize') {

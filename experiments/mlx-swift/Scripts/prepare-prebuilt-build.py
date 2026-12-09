@@ -78,10 +78,11 @@ def main() -> None:
         text = text.replace(original, replacement)
     audio_manifest.write_text(text)
 
-    # Applied in order: the timestamp patch is written against the language-detection result.
+    # Applied in order: timestamp support builds on language detection; verbatim mode is opt-in.
     for patch_name, description in (
         ("whisper-language-detection-pinned-8d86630.patch", "Whisper language detection"),
         ("whisper-timestamps-pinned-8d86630.patch", "Whisper segment timestamps"),
+        ("qwen3-asr-verbatim-prompt-pinned-8d86630.patch", "Qwen3 ASR verbatim prompting"),
     ):
         whisper_patch = experiment / "Patches" / patch_name
         if not whisper_patch.is_file():

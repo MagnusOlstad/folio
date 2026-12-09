@@ -21,6 +21,7 @@ function Progress({ label, percent, downloaded, total }: { label: string; percen
 /** Compact status lines for the Whisper model and the speaker model; nothing while everything is ready. */
 export function ModelNotices({ status, selectedModelName, speakerOffer, controlsBusy, onInstallModel, onInstallSpeakerModel }: ModelNoticesProps) {
   const speakers = status?.diarization
+  const alignment = status?.wordAlignment
   const whisperReady = status?.modelState === 'ready'
   return (
     <>
@@ -38,6 +39,21 @@ export function ModelNotices({ status, selectedModelName, speakerOffer, controls
           </>}
           {status?.modelState === 'downloading' && (
             <Progress label={`${selectedModelName} download ${status.downloadPercent}%`} percent={status.downloadPercent} downloaded={status.downloadedBytes} total={status.totalBytes} />
+          )}
+        </div>
+      )}
+      {alignment && alignment.modelState !== 'ready' && (whisperReady || alignment.modelState === 'downloading') && (
+        <div className="transcription-notice" role="status" aria-live="polite">
+          <div className="transcription-model-state">
+            <span className="transcription-status-dot" aria-hidden="true" />
+            <strong>{alignment.modelState === 'downloading' ? `Downloading ${alignment.modelName}` : `${alignment.modelName} is required for word timestamps`}</strong>
+          </div>
+          {alignment.modelState === 'missing' && <>
+            <p>Install the forced aligner to enable Nordlyd transcription. It restores word timestamps needed for speaker labels.</p>
+            <button type="button" className="transcription-secondary" onClick={onInstallModel} disabled={controlsBusy || !alignment.canInstall}>Install {alignment.modelName}</button>
+          </>}
+          {alignment.modelState === 'downloading' && (
+            <Progress label={`${alignment.modelName} download ${alignment.downloadPercent}%`} percent={alignment.downloadPercent} downloaded={alignment.downloadedBytes} total={alignment.totalBytes} />
           )}
         </div>
       )}

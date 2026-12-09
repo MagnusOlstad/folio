@@ -156,8 +156,8 @@ export type DesktopUpdateState = {
   percent: number | null;
   error: string | null;
 };
-export type MlxModelId = "gemma4" | "qwen35" | "llama32" | "embeddinggemma" | "whisper" | "whisperlarge" | "sortformer" | "lightonocr";
-export type MlxTranscriptionModelId = "whisper" | "whisperlarge";
+export type MlxModelId = "gemma4" | "qwen35" | "llama32" | "embeddinggemma" | "whisper" | "whisperlarge" | "nordlyd" | "nordlydlarge" | "nordlyd-aligner" | "sortformer" | "lightonocr";
+export type MlxTranscriptionModelId = "whisper" | "whisperlarge" | "nordlyd" | "nordlydlarge";
 export const MLX_CAPTION_MODEL_IDS = ["gemma4", "qwen35"] as const;
 export type MlxCaptionModelId = (typeof MLX_CAPTION_MODEL_IDS)[number];
 export function isMlxCaptionModelId(value: unknown): value is MlxCaptionModelId {
@@ -170,7 +170,7 @@ export const MLX_GENERATION_MODEL = { id: "gemma4", name: "Gemma 4 E4B" } as con
 export type MlxModelStatus = {
   id: MlxModelId;
   name: string;
-  purpose: "generation" | "embeddings" | "transcription" | "diarization" | "ocr";
+  purpose: "generation" | "embeddings" | "transcription" | "alignment" | "diarization" | "ocr";
   downloadSizeBytes: number;
   downloadSizeIsEstimate: boolean;
   selected: boolean;

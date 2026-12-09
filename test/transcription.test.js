@@ -8,11 +8,12 @@ import express from 'express'
 import { createTranscriptionStorage } from '../server/transcription/storage.js'
 import { createTranscriptionService, TRANSCRIPTION_MODEL } from '../server/transcription/service.js'
 import { createMlxService } from '../server/mlx/service.js'
-import { DIARIZATION_MODELS, TRANSCRIPTION_MODELS } from '../server/transcription/models.js'
+import { DIARIZATION_MODELS, NORDLYD_ALIGNER_MODEL, TRANSCRIPTION_MODELS } from '../server/transcription/models.js'
 import { safeAudioFilename, safeTranscriptionId, splitTranscript } from '../server/transcription/model.js'
 import { registerRoutes } from '../server/transcription/routes.js'
-import { buildTranscriptResult } from '../server/transcription/segments.js'
+import { buildTranscriptResult, groupAlignedTranscriptResult, normalizeAlignedWords } from '../server/transcription/segments.js'
 import { runHelper } from '../server/transcription/helper.js'
+import { installedSnapshot } from '../server/transcription/snapshots.js'
 
 async function fixture(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'folio-transcription-'))
@@ -36,21 +37,67 @@ async function fixture(t) {
 async function installSnapshot(runtime, model = TRANSCRIPTION_MODELS.whisper) {
   const directory = path.join(runtime.modelRoot, 'hf-cache', `models--${model.repository.replaceAll('/', '--')}`, 'snapshots', model.revision)
   await fs.mkdir(directory, { recursive: true })
-  const files = {
-    'config.json': JSON.stringify({ model_type: 'whisper', ...(model.id === 'whisperlarge' ? { vocab_size: 51866 } : { n_vocab: 51866 }) }),
-    [model.id === 'whisperlarge' ? 'model.safetensors' : 'weights.safetensors']: 'weights',
-    'tokenizer.json': '{}',
-    'tokenizer_config.json': '{}',
-    'special_tokens_map.json': '{}',
-    'added_tokens.json': '{}',
-    'vocab.json': '{}',
-    'merges.txt': 'merge',
-    'normalizer.json': '{}',
-    'generation_config.json': '{}',
-  }
+  const isNordlyd = model.id === 'nordlyd' || model.id === 'nordlydlarge'
+  const isAligner = model.id === NORDLYD_ALIGNER_MODEL.id
+  const files = Object.fromEntries(model.requiredFiles.map((name) => [name, name === 'config.json'
+    ? JSON.stringify(isNordlyd || isAligner ? {
+      model_type: 'qwen3_asr', architectures: ['Qwen3ASRForConditionalGeneration'],
+      thinker_config: { model_type: isAligner ? 'qwen3_forced_aligner' : 'qwen3_asr_thinker' },
+    } : { model_type: 'whisper', ...(model.id === 'whisperlarge' ? { vocab_size: 51866 } : { n_vocab: 51866 }) })
+    : name.endsWith('.safetensors') ? 'weights' : 'fixture']))
   await Promise.all(Object.entries(files).map(([name, contents]) => fs.writeFile(path.join(directory, name), contents)))
   return directory
 }
+
+test('Nordlyd snapshots require the pinned model architecture', async (t) => {
+  const { runtime } = await fixture(t)
+  const model = TRANSCRIPTION_MODELS.nordlyd
+  const directory = path.join(runtime.modelRoot, 'hf-cache', `models--${model.repository.replaceAll('/', '--')}`, 'snapshots', model.revision)
+  await fs.mkdir(directory, { recursive: true })
+  await Promise.all(model.requiredFiles.map((name) => fs.writeFile(path.join(directory, name),
+    name === 'config.json' ? JSON.stringify({ model_type: 'qwen3_asr', architectures: ['Qwen3ASRForConditionalGeneration'], thinker_config: { model_type: 'qwen3_asr_thinker' } }) : 'fixture')))
+  assert.equal(await installedSnapshot(path.join(runtime.modelRoot, 'hf-cache'), model), directory)
+  await fs.writeFile(path.join(directory, 'config.json'), JSON.stringify({ model_type: 'whisper', architectures: ['WhisperForConditionalGeneration'] }))
+  assert.equal(await installedSnapshot(path.join(runtime.modelRoot, 'hf-cache'), model), null)
+})
+
+test('Nordlyd alignment restores punctuation and rejects untimed words', () => {
+  const windows = [{ start: 0, end: 30, text: 'Hei — verden.' }]
+  const aligned = normalizeAlignedWords([
+    { start: 1, end: 1, text: 'hei' },
+    { start: 1.2, end: 1.5, text: 'verden' },
+  ], windows)
+  assert.deepEqual(aligned.map((segment) => segment.text), ['Hei —', 'verden.'])
+  assert.equal(aligned[0].start, aligned[0].end)
+  assert.throws(() => normalizeAlignedWords([
+    { start: 1, end: 1, text: 'hei' },
+    { start: 1.2, end: 1.2, text: 'verden' },
+  ], windows), /did not locate any transcript words/)
+  assert.throws(() => normalizeAlignedWords([
+    { start: 1, end: 2, text: 'Hei' }, { start: 31, end: 31, text: 'Hallo' },
+  ], [{ start: 0, end: 30, text: 'Hei' }, { start: 30, end: 60, text: 'Hallo' }]), /did not locate any transcript words/)
+})
+
+test('aligned word spans retain speaker transitions inside an ASR window and group readable phrases', () => {
+  const windows = [{ start: 0, end: 30, text: 'Hei verden Hallo alle.' }]
+  const words = normalizeAlignedWords([
+    { start: 1, end: 1.3, text: 'Hei' },
+    { start: 1.35, end: 1.7, text: 'verden' },
+    { start: 1.75, end: 2.05, text: 'Hallo' },
+    { start: 2.1, end: 2.4, text: 'alle' },
+  ], windows)
+  const diarized = buildTranscriptResult('Hei verden Hallo alle.', words, [
+    { start: 0.8, end: 1.72, speaker: 0 },
+    { start: 1.73, end: 2.5, speaker: 1 },
+  ])
+  const grouped = groupAlignedTranscriptResult(diarized)
+  assert.deepEqual(grouped.segments.map(({ text, speaker }) => ({ text, speaker })), [
+    { text: 'Hei verden', speaker: 1 },
+    { text: 'Hallo alle.', speaker: 2 },
+  ])
+  assert.equal(grouped.segments[0].start, 1)
+  assert.equal(grouped.segments[0].end, 1.7)
+})
 
 test('local audio import accepts only supported extensions and sanitizes path components', () => {
   assert.deepEqual(safeAudioFilename('C:\\Users\\me\\meeting.M4A'), { filename: 'meeting.M4A', extension: '.m4a' })
@@ -1126,3 +1173,58 @@ test('re-transcribing resets speaker names instead of carrying them over by numb
   assert.equal((await runtime.transcriptionStorage.readResult(session.id)).speakerNames, undefined)
   await service.close()
 })
+
+for (const modelId of ['nordlyd', 'nordlydlarge']) {
+  test(`${modelId} requires alignment, preserves speaker changes, and retains the previous result on failure or cancellation`, async (t) => {
+    const { runtime } = await fixture(t)
+    await installSnapshot(runtime, TRANSCRIPTION_MODELS[modelId])
+    runtime.mlxService = { selectedTranscriptionModel: async () => modelId }
+    const service = createTranscriptionService(runtime)
+    t.after(() => service.close())
+    const session = await recordedSession(runtime, service)
+    const operations = []
+    runtime.transcriptionRunner = async () => { operations.push('unexpected'); throw new Error('must not run') }
+    assert.equal((await service.status()).canTranscribe, false)
+    await assert.rejects(service.transcribe(session.id), /Install the Nordlyd Forced Aligner/)
+    assert.deepEqual(operations, [])
+    await installSnapshot(runtime, NORDLYD_ALIGNER_MODEL)
+    await installSortformer(runtime)
+    assert.equal((await service.status()).canTranscribe, true)
+    let mode = 'success'
+    let alignmentStarted
+    let started
+    runtime.transcriptionRunner = async ({ args, request, signal }) => {
+      operations.push(request.operation)
+      if (request.operation === 'transcribe') return { text: 'Hei verden. Hallo alle.', segments: [{ start: 0, end: 30, text: 'Hei verden. Hallo alle.' }] }
+      if (request.operation === 'diarize') return { speakerSegments: [{ start: 0, end: 2, speaker: 0 }, { start: 2, end: 4, speaker: 1 }] }
+      assert.equal(args[args.indexOf('--task') + 1], 'alignment')
+      if (mode === 'fail') throw new Error('alignment failed')
+      if (mode === 'empty') return { segments: [] }
+      if (mode === 'cancel') {
+        alignmentStarted()
+        return new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(new Error('alignment cancelled')), { once: true }))
+      }
+      return { segments: ['Hei', 'verden', 'Hallo', 'alle'].map((text, index) => ({ text, start: index + 0.1, end: index + 0.5 })) }
+    }
+    const completed = await service.transcribe(session.id)
+    assert.deepEqual(operations, ['transcribe', 'align', 'diarize'])
+    assert.deepEqual(completed.result.segments.map(({ text, speaker }) => [text, speaker]), [['Hei verden.', 1], ['Hallo alle.', 2]])
+    assert.deepEqual(completed.result.speakerNumbers, [1, 2])
+    for (mode of ['fail', 'empty']) {
+      operations.length = 0
+      await assert.rejects(service.transcribe(session.id, { retranscribe: true }), /alignment failed|timestamp for every transcript word/)
+      assert.deepEqual(operations, ['transcribe', 'align'])
+      assert.deepEqual(await runtime.transcriptionStorage.readResult(session.id), completed.result)
+      assert.equal((await runtime.transcriptionStorage.readManifest(session.id)).state, 'ready')
+    }
+    mode = 'cancel'
+    started = new Promise((resolve) => { alignmentStarted = resolve })
+    const rerun = service.transcribe(session.id, { retranscribe: true })
+    const rejection = assert.rejects(rerun, /alignment cancelled/)
+    await started
+    await service.cancel(session.id)
+    await rejection
+    assert.deepEqual(await runtime.transcriptionStorage.readResult(session.id), completed.result)
+    assert.equal((await runtime.transcriptionStorage.readManifest(session.id)).state, 'ready')
+  })
+}

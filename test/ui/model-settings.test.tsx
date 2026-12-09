@@ -149,6 +149,36 @@ describe("model settings", () => {
     expect(actions.remove).toHaveBeenCalledWith("whisper");
   });
 
+  it("offers Nordlyd as an optional Bokmål transcription model", () => {
+    const actions = renderSettings();
+    const nordlyd = screen.getByRole("radio", { name: /^Nordlyd ASR Preview\s*Norwegian Bokmål/ });
+    expect(nordlyd).not.toBeChecked();
+    expect(screen.getByText("Norwegian Bokmål · preview · about 1.6 GB")).toBeInTheDocument();
+    fireEvent.click(nordlyd);
+    expect(actions.selectTranscription).toHaveBeenCalledWith("nordlyd");
+    const row = screen.getByText("Nordlyd ASR Preview").closest("article")!;
+    fireEvent.click(within(row).getByRole("button", { name: "Download" }));
+    expect(actions.install).toHaveBeenCalledWith("nordlyd");
+  });
+
+  it("offers the larger pinned Nordlyd model and manages its required aligner without making the aligner selectable", () => {
+    const actions = renderSettings({ status: { ...status, selectedTranscriptionModel: "nordlyd" } });
+    const larger = screen.getByRole("radio", { name: /Nordlyd ASR Preview 1\.7B/ });
+    expect(larger).not.toBeChecked();
+    expect(screen.getByText("Norwegian Bokmål · preview · about 4.1 GB")).toBeInTheDocument();
+    expect(screen.getByText(/Nordlyd Forced Aligner is required for word timestamps/)).toBeInTheDocument();
+    const alignerRow = screen.getByText("Nordlyd Forced Aligner").closest("article") as HTMLElement;
+    expect(within(alignerRow).queryByRole("radio")).not.toBeInTheDocument();
+    fireEvent.click(within(alignerRow).getByRole("button", { name: "Download" }));
+    expect(actions.install).toHaveBeenCalledWith("nordlyd-aligner");
+  });
+
+  it("keeps alignment progress visible if transcription selection changes", () => {
+    const aligner = { id: "nordlyd-aligner", name: "Nordlyd Forced Aligner", purpose: "alignment", downloadSizeBytes: 3_670_000_000, downloadSizeIsEstimate: true, selected: false, installed: false, loaded: false, loading: true, memory: null } as const;
+    renderSettings({ status: { ...status, models: [...status.models, aligner], downloads: [{ id: "nordlyd-aligner", progress: { downloadedBytes: 1_000_000_000, totalBytes: 3_670_000_000, percent: 27, phase: "downloading" } }] } });
+    expect(screen.getByRole("progressbar", { name: "Downloading Nordlyd Forced Aligner" })).toHaveAttribute("value", "27");
+  });
+
   it("reports Large v3 download progress and prevents duplicate downloads", () => {
     renderSettings({ status: { ...status, selectedTranscriptionModel: "whisperlarge", installing: ["whisperlarge"], downloads: [{ id: "whisperlarge", progress: { downloadedBytes: 1_550_000_000, totalBytes: 3_100_000_000, percent: 50, phase: "downloading" } }] } });
     expect(screen.getByRole("progressbar", { name: "Downloading Whisper Large v3" })).toHaveAttribute("value", "50");

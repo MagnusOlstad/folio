@@ -4,6 +4,8 @@
 const PARAGRAPH_MAX_CHARACTERS = 480
 const PARAGRAPH_PAUSE_SECONDS = 4
 const SPEAKER_MAX_GAP_SECONDS = 2
+const ALIGNED_WORD_GAP_SECONDS = 0.8
+const ALIGNED_PHRASE_MAX_CHARACTERS = 280
 
 function finiteTime(value) {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
@@ -23,6 +25,60 @@ export function normalizeSegments(raw) {
   return segments.map((segment, index) => ({ segment, index }))
     .sort((left, right) => left.segment.start - right.segment.start || left.index - right.index)
     .map(({ segment }) => segment)
+}
+
+function canonicalWord(value) {
+  return String(value || '').toLocaleLowerCase('nb').replace(/[^\p{L}\p{N}']/gu, '')
+}
+
+/** Verifies one real aligned timing for every ASR word, then restores original spelling and punctuation. */
+export function normalizeAlignedWords(raw, windows) {
+  if (!Array.isArray(windows) || !windows.length || windows.some((window) => typeof window?.text !== 'string'
+    || !Number.isFinite(window.start) || !Number.isFinite(window.end) || window.start < 0 || window.end < window.start)) {
+    throw new Error('Nordlyd transcription did not return valid audio window boundaries for alignment.')
+  }
+  const expected = windows.flatMap((window) => {
+    const words = []
+    let leadingPunctuation = ''
+    for (const token of window.text.trim().split(/\s+/u)) {
+      const canonical = canonicalWord(token)
+      if (!canonical) {
+        if (words.length) words.at(-1).text += ` ${token}`
+        else leadingPunctuation += `${token} `
+      } else {
+        words.push({ text: `${leadingPunctuation}${token}`, canonical, window })
+        leadingPunctuation = ''
+      }
+    }
+    if (leadingPunctuation) {
+      if (!words.length) throw new Error('Nordlyd transcript contains punctuation without an alignable word.')
+      words.at(-1).text += ` ${leadingPunctuation.trim()}`
+    }
+    return words
+  })
+  if (!expected.length || !Array.isArray(raw) || raw.length !== expected.length) {
+    throw new Error('Nordlyd forced aligner did not return a timestamp for every transcript word. Retry transcription.')
+  }
+  const words = []
+  const locatedWindows = new Set()
+  let previousStart = -1
+  for (let index = 0; index < expected.length; index += 1) {
+    const item = raw[index]
+    const original = expected[index]
+    if (typeof item?.text !== 'string' || canonicalWord(item.text) !== original.canonical
+      || !Number.isFinite(item?.start) || !Number.isFinite(item?.end)
+      || item.start < original.window.start - 0.08 || item.end > original.window.end + 0.08
+      || item.start < 0 || item.end < item.start || item.start < previousStart) {
+      throw new Error('Nordlyd forced aligner returned invalid or mismatched word timings. Retry transcription.')
+    }
+    if (item.end > item.start) locatedWindows.add(original.window)
+    words.push({ start: item.start, end: item.end, text: original.text })
+    previousStart = item.start
+  }
+  if (expected.some(({ window }) => !locatedWindows.has(window))) {
+    throw new Error('Nordlyd forced aligner did not locate any transcript words in the audio. Retry transcription.')
+  }
+  return words
 }
 
 /** Validates diarization output. `speaker` is the model's speaker slot (0-based integer). */
@@ -183,6 +239,29 @@ export function buildTranscriptResult(text, segments, speakerTurns = null) {
   if (!segments.length) return { transcript: plainText, segments: [], speakers: false, speakerCount: 0, speakerNumbers: [] }
   const built = buildTranscript(segments, speakerTurns)
   return { transcript: built.transcript, plainText, segments: built.segments, speakers: built.speakerCount > 0, speakerCount: built.speakerCount, speakerNumbers: built.speakerNumbers }
+}
+
+/** Coalesces word spans for the player after speaker assignment, keeping boundaries usable for speakers. */
+export function groupAlignedTranscriptResult(built) {
+  const segments = []
+  for (const segment of built.segments) {
+    const previous = segments.at(-1)
+    const gap = previous ? segment.start - previous.end : Infinity
+    const hasPunctuation = previous && /[,;:.!?…]["'”’)}\]]*$/u.test(previous.text)
+    const mergedText = previous ? `${previous.text} ${segment.text}` : segment.text
+    if (previous && previous.speaker === segment.speaker && gap <= ALIGNED_WORD_GAP_SECONDS
+      && !hasPunctuation && mergedText.length <= ALIGNED_PHRASE_MAX_CHARACTERS) {
+      previous.end = Math.max(previous.end, segment.end)
+      previous.text = mergedText
+    } else {
+      segments.push({ ...segment })
+    }
+  }
+  return {
+    ...built,
+    segments,
+    transcript: formatTranscript(segments, { speakers: built.speakers }),
+  }
 }
 
 function badRequest(message) {
